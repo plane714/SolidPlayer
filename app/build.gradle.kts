@@ -1,9 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
 }
+
+// ── 固定发布签名 ──────────────────────────────────────────────
+// 密钥库与口令放在根目录 keystore.properties（已在 .gitignore 排除，不入库）。
+// 固定同一把密钥：每次打包签名一致，才能覆盖安装、不丢数据；
+// 缺该文件时回退到 debug 签名（仅本机可安装验证用）。
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+val hasReleaseSigning = keystoreProps.getProperty("storeFile") != null
 
 android {
     namespace = "com.solidplayer"
@@ -13,22 +25,35 @@ android {
         applicationId = "com.solidplayer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 14
-        versionName = "0.5.3"
+        versionCode = 15
+        versionName = "0.5.4"
     }
 
     buildFeatures {
         compose = true
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // 正式包（release）改用 debug keystore 签名。
-            // 目的：让本地产出的 release APK 能直接安装验证（未签名 APK 装不上）。
-            // 注意：这只是「可安装的正式包」，不是可上架的商店签名 —— 上架请替换成正式 keystore。
-            signingConfig = signingConfigs.getByName("debug")
+            // 优先用固定发布签名（keystore.properties）；没有就退回 debug 签名。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
