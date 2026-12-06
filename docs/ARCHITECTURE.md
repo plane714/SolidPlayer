@@ -1592,6 +1592,10 @@ DB 升到 **version 2**，`media_file` 增加六列：
 > 它**无视**用户的旋转锁定；`UNSPECIFIED` 才尊重。下面的表格保留当时原文，
 > 实际行为以 §28 为准。
 
+> **⚠️ §30（2026-12-06）起本节的三态按钮已不存在**：顶栏旋转按钮（循环跟随→锁横→锁竖）
+> 已换成控制行右下角的两态「全屏」按钮（`FOLLOW ↔ LANDSCAPE`），`PORTRAIT` 档随之下线。
+> 下面关于三态图标/循环的描述仅作历史记录。
+
 ### 20.1 播放页方向：默认跟随手机
 
 原来 `PlayerScreen` 一进来就把 `landscape = true` → `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`，
@@ -2518,3 +2522,43 @@ API ≤ 28 删共享目录文件仍走 `java.io.File`，只有 READ 删不掉；
   `app/src/main/AndroidManifest.xml`
 - DB / schema 不变，零新依赖。
 - **零新依赖**、**DB 不变**（纯常量与文案改动）
+
+---
+
+## 30. 播放页：顶栏旋转按钮 → 右下角全屏按钮（2026-12-06）
+
+### 30.1 需求
+
+> 删除播放控件右上角的旋转按钮，改为右下角的全屏按钮，按钮类似图片中右下角（四角展开图标）。
+
+### 30.2 落地
+
+顶栏原本的旋转按钮是「跟随 → 锁横屏 → 锁竖屏」三态循环（`OrientationMode.next()`）。
+按需求改成控制行最右（即屏幕右下角）的一个全屏按钮，**两态互相切换**：
+
+| 当前态 | 点一下 | 效果 |
+|---|---|---|
+| `FOLLOW`（跟随系统，默认） | → `LANDSCAPE` | 进入横屏全屏（`SENSOR_LANDSCAPE`） |
+| `LANDSCAPE`（横屏全屏） | → `FOLLOW` | 退出全屏，回到跟随系统（`UNSPECIFIED`） |
+
+同步改动：
+
+| 位置 | 改动 |
+|---|---|
+| `OrientationMode` | 去掉 `PORTRAIT` 与 `next()`；新增 `toggle()`（`FOLLOW ↔ LANDSCAPE`）与 `isFullscreen` |
+| `OrientationMode` 图标/描述扩展 | 删除（顶栏不再有方向按钮） |
+| `PlayerTopBar` | 去掉 `orientationMode` / `onCycleOrientation` 参数与对应 `IconButton` |
+| `PlayerBottomBar` | 控制行最右新增全屏 `IconButton`：`Icons.Filled.Fullscreen` ↔ `Icons.Filled.FullscreenExit`（进入/退出全屏文案） |
+| `OrientationModeTest` | 随两态改写：去掉 PORTRAIT/next 断言，新增 `toggle()`、`isFullscreen` 断言 |
+
+### 30.3 取舍
+
+- **「锁竖屏」这一档被去掉**：需求要的是「全屏」这一个语义，竖屏视频默认就跟随系统，
+  本就不需要硬锁竖屏；横屏全屏档仍走 `SENSOR_LANDSCAPE`（躺床上看横屏片仍然可用）。
+- **默认仍是跟随系统（`UNSPECIFIED`）**：尊重系统方向锁定，一进页不强制旋转，与 §28 结论一致。
+
+### 30.4 验证
+
+- `:app:testDebugUnitTest :app:assembleDebug --offline` → **BUILD SUCCESSFUL**
+- 改动面：`app/.../ui/player/PlayerScreen.kt`、`app/src/test/.../ui/player/OrientationModeTest.kt`
+- 零新依赖、DB 不变。

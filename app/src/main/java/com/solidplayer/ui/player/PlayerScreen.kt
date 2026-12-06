@@ -46,13 +46,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.StayCurrentLandscape
-import androidx.compose.material.icons.filled.StayCurrentPortrait
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
@@ -90,7 +89,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -157,10 +155,15 @@ private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 private const val COMPACT_WIDTH_DP = 600
 
 /**
- * 播放页的方向策略。
+ * 播放页的方向策略：现在只有两态 —— 跟随系统、横屏全屏。
+ *
+ * 早先是「跟随 → 锁横屏 → 锁竖屏」三态循环，由顶栏一个旋转按钮切换；按用户要求改成
+ * 控制栏右下角一个「全屏」按钮：**未全屏时点一下进入横屏全屏（[LANDSCAPE]），已在横屏时
+ * 点一下退出、回到跟随系统（[FOLLOW]）**。「锁竖屏」这一档随之去掉 —— 竖屏视频默认就跟随
+ * 系统，本就不需要再硬锁。
  *
  * 默认 [FOLLOW]：**不强制旋转**。竖屏视频、录屏、竖屏短视频在这个 App 的目标里占相当比例，
- * 一进页就锁横屏会把它们压在屏幕中间一条。用户想锁的时候顶栏按钮循环切换。
+ * 一进页就锁横屏会把它们压在屏幕中间一条。想看横屏就点右下角的全屏按钮。
  *
  * `FOLLOW` 用 `UNSPECIFIED` 而不是 `SENSOR`：两者的区别只在**系统方向锁定**（「自动旋转」
  * 开关 / 快捷开关）打开时 —— `SENSOR` 的官方定义明确写着「Ignores user's setting to turn off
@@ -168,48 +171,32 @@ private const val COMPACT_WIDTH_DP = 600
  * 锁定开着就跟随当前锁定方向，关掉才按传感器来。**锁定是用户的显式表达，不该被播放页推翻**，
  * 所以这里选后者。
  *
- * 代价是「锁着竖屏横放手机看横屏片」不会自动横过来 —— 那正是顶栏那个按钮存在的意义：
- * 想要横屏就点一下（[LANDSCAPE]），而不是替用户决定「锁定不算数」。
- *
  * `internal` 而不是 `private`：常量映射是「刻意反选」过的一条判据（P10 之前用的是 `SENSOR`），
  * 抽出来给 [OrientationModeTest] 钉住，避免以后再被改回去。
  */
 internal enum class OrientationMode {
     FOLLOW,
     LANDSCAPE,
-    PORTRAIT,
     ;
 
-    fun next(): OrientationMode = when (this) {
+    /** 全屏按钮点击后切到另一态（两态互相切换）。 */
+    fun toggle(): OrientationMode = when (this) {
         FOLLOW -> LANDSCAPE
-        LANDSCAPE -> PORTRAIT
-        PORTRAIT -> FOLLOW
+        LANDSCAPE -> FOLLOW
     }
+
+    /** 是否处于「横屏全屏」态 —— 决定全屏按钮显示「展开」还是「收起」图标。 */
+    val isFullscreen: Boolean
+        get() = this == LANDSCAPE
 
     /** 交给 `Activity.requestedOrientation` 的系统常量。 */
     val activityOrientation: Int
         get() = when (this) {
             FOLLOW -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
 }
 
-/** 三种状态各给一个能一眼分辨的图标（跟随用旋转圈、锁定时用「固定姿态」那对图标）。 */
-private val OrientationMode.icon: ImageVector
-    get() = when (this) {
-        OrientationMode.FOLLOW -> Icons.Filled.ScreenRotation
-        OrientationMode.LANDSCAPE -> Icons.Filled.StayCurrentLandscape
-        OrientationMode.PORTRAIT -> Icons.Filled.StayCurrentPortrait
-}
-
-/** 无文字按钮，图标必须自己说清楚「现在是什么状态 + 点一下会怎样」。 */
-private val OrientationMode.description: String
-    get() = when (this) {
-        OrientationMode.FOLLOW -> "方向跟随系统，点击锁定横屏"
-        OrientationMode.LANDSCAPE -> "已锁定横屏，点击改为锁定竖屏"
-        OrientationMode.PORTRAIT -> "已锁定竖屏，点击改回跟随系统"
-    }
 
 /**
  * 横滑调进度的灵敏度：**横向滑满整个屏幕宽度 ≈ 前进/后退 90 秒**。
@@ -297,8 +284,8 @@ private val PanelSwitchColors
  *   （每拖一像素就 seek 一次会让播放器持续重建缓冲区，表现为卡顿）
  *
  * 方向**不强制旋转**：默认跟随系统（系统方向锁定开着就不转，关着才按传感器；
- * 竖屏视频、录屏在竖屏下才不被压成中间一条），顶栏按钮可循环「跟随 → 锁横屏 → 锁竖屏」。
- * 窄屏（低于 [COMPACT_WIDTH_DP]）下上下控制栏整体收紧一档，五个控件才在一行里排得开。
+ * 竖屏视频、录屏在竖屏下才不被压成中间一条），控制栏右下角的全屏按钮在「横屏全屏 ↔ 跟随系统」之间切换。
+ * 窄屏（低于 [COMPACT_WIDTH_DP]）下上下控制栏整体收紧一档，控制项才在一行里排得开。
  */
 @Composable
 fun PlayerScreen(
@@ -389,10 +376,10 @@ fun PlayerScreen(
         }
     }
 
-    // 方向：默认跟随系统，顶栏按钮可在「跟随 → 锁横 → 锁竖」之间循环。
+    // 方向：默认跟随系统，右下角的全屏按钮在「横屏全屏 ↔ 跟随系统」之间切换。
     //
     // 默认态下发的是 UNSPECIFIED：**尊重**系统的方向锁定开关（锁定开着就不转，
-    // 关掉才按传感器）。两个锁档则是显式的，用户点了才生效。
+    // 关掉才按传感器）。横屏全屏档是显式的，用户点了才生效。
     //
     // 翻转**不会重建 Activity**：manifest 的 `configChanges` 已含 `orientation|screenSize`，
     // 所以转手机时画面、播放进度、弹幕时间轴都不会断。
@@ -759,11 +746,9 @@ fun PlayerScreen(
                 fileName = state.fileName.ifBlank { "播放" },
                 subtitle = listOfNotNull(state.episodeLabel, state.danmakuStatus)
                     .joinToString(" · "),
-                orientationMode = orientationMode,
                 compact = compact,
                 canReloadDanmaku = state.episodeId != null,
                 onBack = onBack,
-                onCycleOrientation = { orientationMode = orientationMode.next() },
                 onReloadDanmaku = viewModel::reloadDanmaku,
             )
         }
@@ -812,6 +797,8 @@ fun PlayerScreen(
                 onNextEpisode = goToNextEpisode,
                 onSpeedMenuOpenChange = { speedMenuOpen = it },
                 onSpeedSelected = viewModel::setSpeed,
+                isFullscreen = orientationMode.isFullscreen,
+                onToggleFullscreen = { orientationMode = orientationMode.toggle() },
             )
         }
 
@@ -948,7 +935,7 @@ private fun OverlayBanner(
 }
 
 /**
- * 顶部：返回、标题与弹幕状态、重新拉取、方向循环。
+ * 顶部：返回、标题与弹幕状态、重新拉取。
  *
  * 竖屏（[compact]）整体收紧一档：图标 44dp、标题 13sp、副标题 10sp。
  * 竖屏下这两行文字要和右侧按钮抢宽度，字号不收会把标题挤成省略号。
@@ -960,11 +947,9 @@ private fun OverlayBanner(
 private fun PlayerTopBar(
     fileName: String,
     subtitle: String,
-    orientationMode: OrientationMode,
     compact: Boolean,
     canReloadDanmaku: Boolean,
     onBack: () -> Unit,
-    onCycleOrientation: () -> Unit,
     onReloadDanmaku: () -> Unit,
 ) {
     val iconButtonSize = if (compact) 44.dp else 48.dp
@@ -1012,13 +997,6 @@ private fun PlayerTopBar(
                 tint = if (canReloadDanmaku) Color.White else Color(0x59FFFFFF),
             )
         }
-        IconButton(onClick = onCycleOrientation, modifier = Modifier.size(iconButtonSize)) {
-            Icon(
-                imageVector = orientationMode.icon,
-                contentDescription = orientationMode.description,
-                tint = Color.White,
-            )
-        }
     }
 }
 
@@ -1050,6 +1028,8 @@ private fun PlayerBottomBar(
     onNextEpisode: () -> Unit,
     onSpeedMenuOpenChange: (Boolean) -> Unit,
     onSpeedSelected: (Float) -> Unit,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
 ) {
     // 拖动中显示手指指向的位置，松手后回到播放器的真实位置
     val shownPositionMs = scrubbingFraction?.let { (durationMs * it).toLong() } ?: positionMs
@@ -1108,7 +1088,7 @@ private fun PlayerBottomBar(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // 控制行：竖屏下五个控件挤在一行，靠 [compact] 把每项的宽度各收一档
+        // 控制行：竖屏下多个控件挤在一行，靠 [compact] 把每项的宽度各收一档
         // （图标 44dp、按钮内边距 8dp、「倍速」二字省掉），否则会互相顶到换行。
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onTogglePlay, modifier = Modifier.size(iconButtonSize)) {
@@ -1148,6 +1128,19 @@ private fun PlayerBottomBar(
                 onExpandedChange = onSpeedMenuOpenChange,
                 onSelected = onSpeedSelected,
             )
+            // 全屏按钮：占控制行最右（即屏幕右下角），图标用「展开四角 ↔ 收起四角」，
+            // 与图片右下角的全屏按钮一致。横屏即全屏，再点一次退回跟随系统。
+            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(iconButtonSize)) {
+                Icon(
+                    imageVector = if (isFullscreen) {
+                        Icons.Filled.FullscreenExit
+                    } else {
+                        Icons.Filled.Fullscreen
+                    },
+                    contentDescription = if (isFullscreen) "退出全屏" else "进入全屏",
+                    tint = Color.White,
+                )
+            }
         }
     }
 }
@@ -1410,7 +1403,7 @@ private fun SpeedButton(
     }
 }
 
-/** 底栏那几个文字按钮的内边距：紧凑态左右各收 4dp，一行五个控件才排得下。 */
+/** 底栏那几个文字按钮的内边距：紧凑态左右各收 4dp，一行多个控件才排得下。 */
 private fun toggleContentPadding(compact: Boolean): PaddingValues = if (compact) {
     PaddingValues(horizontal = 8.dp, vertical = 4.dp)
 } else {
