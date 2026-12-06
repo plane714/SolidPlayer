@@ -1,4 +1,4 @@
-﻿# 用法：
+# 用法：
 #   pwsh -File scripts/build-release-and-publish.ps1
 #
 # 每次执行做三件事：
@@ -50,7 +50,7 @@ if ($updated -ne $text) {
     [System.IO.File]::WriteAllText($gradleFile, $updated, [System.Text.UTF8Encoding]::new($false))
 }
 
-$env:JAVA_HOME = 'E:\study\ANDROI~1\jbr'
+$env:JAVA_HOME = 'E:\study\jdk17'
 $env:GRADLE_USER_HOME = 'E:\0files\gradle-home'
 
 Push-Location $repo
