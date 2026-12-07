@@ -8,19 +8,28 @@ data class DanmakuConfig(
     val textSizeSp: Float = 16f,
     /** 字号缩放，最终字号 = [textSizeSp] × [textScale] */
     val textScale: Float = 1f,
-    /** 整体不透明度 [0f, 1f] */
-    val alpha: Float = 1f,
     /**
-     * 描边宽度（dp）。**默认 1.2f —— 淡淡的黑边**。
+     * 整体不透明度 [0f, 1f]。
+     *
+     * 默认 **0.8**：B 站弹幕并非纯白实心，而是略透光的白字 —— 既能看清，
+     * 又能隐约透出下方画面，不会像贴纸一样糊住视频。
+     */
+    val alpha: Float = 0.8f,
+    /**
+     * 描边宽度（dp）。**默认 1.6f —— B 站风格的可见黑边**。
      *
      * 文字用弹幕自带色填充（没带颜色时是纯白，见 `PFieldParser.DEFAULT_COLOR`），
      * 外面再套一层半透明黑描边：白色弹幕落在亮背景（雪景、白墙、字幕）上时，
      * 光靠填充会糊成一片，这层描边是可读性的兜底。
      *
+     * 注意 Android 的 `STROKE` 描边是**沿字形轮廓居中**画的，随后被填充层盖住内侧一半，
+     * 所以实际露在外面的黑边约为本值的一半 —— 1.6dp 对应约 0.8dp 可见外描边，
+     * 接近 B 站 25px 字号下 ~1.5px 的描边比例。
+     *
      * `0f` 表示「实心」（只画填充，不画描边）—— 面板上的滑杆可以拖到这个值。
      * 渲染器只在 `strokeWidthPx > 0` 时才画那一层（文档 §8.5 第 6 步）。
      */
-    val strokeWidthDp: Float = 1.2f,
+    val strokeWidthDp: Float = 1.6f,
     /** 顶部/底部弹幕固定展示时长 */
     val fixedDurationMs: Long = 4_000L,
     /** 同一轨道相邻两条滚动弹幕的最小间隔，用于控制视觉密度 */
@@ -44,9 +53,13 @@ data class DanmakuConfig(
      */
     val displayAreaRatio: Float = 1f,
 ) {
-    /** 单行弹幕占用的高度（含行间距） */
-    fun trackHeightPx(density: Float): Float =
-        textSizeSp * textScale * density * TRACK_HEIGHT_RATIO
+    /**
+     * 单行弹幕占用的高度（含行间距）。
+     *
+     * 入参是**已经算好的字号 px**（含字号的按屏高自适应结果），而不是 density ——
+     * 这样大屏上字号被自适应放大时，行高会同步放大，才不会出现「字大了、行还挤在一起」的叠字。
+     */
+    fun trackHeightPx(textSizePx: Float): Float = textSizePx * TRACK_HEIGHT_RATIO
 
     /**
      * 弹幕显示区域高度（px）。
@@ -58,8 +71,14 @@ data class DanmakuConfig(
         canvasHeightPx * displayAreaRatio.coerceIn(MIN_DISPLAY_AREA_RATIO, 1f)
 
     private companion object {
-        /** 行高相对字号的比例，留出约 45% 行间距 */
-        const val TRACK_HEIGHT_RATIO = 1.45f
+        /**
+         * 行高相对字号的比例。
+         *
+         * 从 1.45 收到 **1.30** 向 B 站靠拢（B 站弹幕上下两行贴得很紧，约 1.15~1.2 倍字号）：
+         * 取 1.3 是因为中文字形的 ascent+descent 实际约 1.17×字号，1.3 还能留出约一成缓冲，
+         * 既明显更紧凑，又不会让相邻轨道叠字。
+         */
+        const val TRACK_HEIGHT_RATIO = 1.3f
 
         /** 显示区域下限：约等于「至少留一行弹幕」。UI 的最小档位是 25%，这里是脏数据兜底。 */
         const val MIN_DISPLAY_AREA_RATIO = 0.05f

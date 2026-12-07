@@ -33,6 +33,16 @@ class DanmakuView @JvmOverloads constructor(
     private var running = false
     private val choreographer: Choreographer = Choreographer.getInstance()
 
+    /**
+     * 视频画面在本 View 内的矩形（px）。
+     *
+     * 宽高为 0 表示「还不知道视频画面在哪」—— 此时按整块 View 画（改动前的行为）。
+     */
+    private var contentLeft = 0
+    private var contentTop = 0
+    private var contentWidth = 0
+    private var contentHeight = 0
+
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
@@ -55,6 +65,38 @@ class DanmakuView @JvmOverloads constructor(
         positionProvider = provider
     }
 
+    /**
+     * 把弹幕限制在**视频画面**的矩形内（本 View 坐标系）。
+     *
+     * ### 为什么需要它
+     * 播放器按「等比适应」摆放画面：竖屏下一个 16:9 的视频只占屏幕中间一条，
+     * 上下都是黑边；`DanmakuView` 却铺满整个容器，于是弹幕会飘到黑边上、
+     * 字号也按整屏高度算（比视频本身还大）。
+     *
+     * 传入真实画面矩形后，本 View 做了三件事：
+     * 1. 渲染器的画布尺寸 = 画面尺寸 —— 轨道数、滚动速度、**自适应字号**全部按视频算；
+     * 2. 绘制前平移到画面左上角；
+     * 3. 裁剪到画面之内 —— 正在入场的弹幕不会从黑边上冒出来。
+     *
+     * 由调用方（`PlayerScreen`）在视频 Surface 的布局变化时同步过来；
+     * 宽高为 0 表示「回到铺满整块 View」。
+     */
+    fun setContentRect(left: Int, top: Int, right: Int, bottom: Int) {
+        val width = (right - left).coerceAtLeast(0)
+        val height = (bottom - top).coerceAtLeast(0)
+        if (width == contentWidth && height == contentHeight &&
+            left == contentLeft && top == contentTop
+        ) {
+            return
+        }
+        contentLeft = left
+        contentTop = top
+        contentWidth = width
+        contentHeight = height
+        if (width > 0 && height > 0) renderer.resize(width, height)
+        invalidate()
+    }
+
     fun start() {
         if (running) return
         running = true
@@ -68,13 +110,23 @@ class DanmakuView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        // 已经知道视频画面在哪：画布尺寸由 setContentRect 说了算，本 View 的尺寸不参与
+        if (contentWidth > 0 && contentHeight > 0) return
         renderer.resize(w, h)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val provider = positionProvider ?: return
-        renderer.renderFrame(canvas, provider())
+        if (contentWidth > 0 && contentHeight > 0) {
+            val saveCount = canvas.save()
+            canvas.translate(contentLeft.toFloat(), contentTop.toFloat())
+            canvas.clipRect(0f, 0f, contentWidth.toFloat(), contentHeight.toFloat())
+            renderer.renderFrame(canvas, provider())
+            canvas.restoreToCount(saveCount)
+        } else {
+            renderer.renderFrame(canvas, provider())
+        }
     }
 
     override fun onDetachedFromWindow() {

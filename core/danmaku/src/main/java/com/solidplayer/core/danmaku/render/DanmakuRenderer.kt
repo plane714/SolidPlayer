@@ -1,5 +1,6 @@
 package com.solidplayer.core.danmaku.render
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -10,6 +11,8 @@ import com.solidplayer.core.danmaku.model.DanmakuItem
 import com.solidplayer.core.danmaku.model.DanmakuMode
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.danmaku.track.TrackAllocator
+import kotlin.math.ceil
+import kotlin.math.max
 
 /**
  * 弹幕渲染器：一帧的完整处理流程（文档 §8.5）。
@@ -20,13 +23,20 @@ import com.solidplayer.core.danmaku.track.TrackAllocator
  * 3. 为新弹幕分配轨道
  * 4. 更新活跃集合中每条弹幕的位置
  * 5. 移除已离屏的弹幕，对象回收到池
- * 6. 先画描边（半透明黑），再画原色填充 —— 默认 1.2dp 细描边，宽度可调，0 = 纯实心
+ * 6. 贴文字位图（位图里是「黑边 + 原色填充」的不透明合成结果，用户透明度在贴图时整体乘）
  * ```
  *
  * **渲染循环内三条铁律**（文档 §8.5）：
- * 1. 零分配 —— 活跃弹幕用对象池 + 交换删除，不在帧回调里 new 对象、不拼字符串
+ * 1. 零分配 —— 活跃弹幕用对象池 + 交换删除；文字位图命中缓存时不 new 对象、不拼字符串
  * 2. 文字宽度只测一次 —— 测完写入 `DanmakuItem.textWidth`
- * 3. `Paint` 按颜色缓存复用
+ * 3. `Paint` 按颜色缓存复用；文字位图按文本 LRU 缓存
+ *
+ * ### 为什么文字要先光栅化成位图
+ * 直接用半透明画笔 `drawText` 画「描边 + 填充」两层时，字形内部**重叠的部分会被合成两次**
+ * （笔画交叉处、圆角连接处、描边压在填充下的那一半）。透明度一低，两次合成的差异就露出来，
+ * 看起来像「字是由一笔一笔拼起来的」而不是一个整体。
+ * 先在位图里按不透明合成、再把整张位图乘上透明度，任何一处都只合成一次，问题从根上消失；
+ * 顺带还省掉了每帧的文字光栅化。
  *
  * 位置全部由「播放位置」直接推导（`x = W - v × (now - startMs)`），
  * 而不是「上一帧位置 + 速度 × 帧间隔」的积分方式 —— 因此**不存在累计漂移**，
@@ -60,6 +70,18 @@ class DanmakuRenderer {
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val fillPaints = SparseArray<Paint>(8)
 
+    /** 画文字位图用的画笔：只负责把「用户透明度」乘到整张位图上 */
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /**
+     * 文字位图缓存（LRU，accessOrder = true）。
+     *
+     * key 是弹幕文本，value 里带着颜色 / 字号 / 描边宽度用于校验 ——
+     * 任何一项对不上就重新光栅化（同一句话换个颜色出现时宁可重画，也不做多级 key）。
+     */
+    private val glyphCache = LinkedHashMap<String, Glyph>(32, 0.75f, true)
+    private var glyphCacheBytes = 0
+
     /** 活跃弹幕对象池，`[0, activeCount)` 为有效区间 */
     private val pool = ArrayList<Active>(INITIAL_POOL_SIZE)
     private var activeCount = 0
@@ -84,10 +106,37 @@ class DanmakuRenderer {
         var speed = 0f
     }
 
+    /**
+     * 一条弹幕文字的光栅化结果。
+     *
+     * 位图里是**不透明**的「黑边 + 原色填充」合成结果，用户透明度在贴图时整体乘上去
+     * （见 [DanmakuRenderer.bitmapPaint]）—— 这样字形内部任何一处重叠都只合成一次。
+     */
+    private class Glyph(
+        val bitmap: Bitmap,
+        val color: Int,
+        val textSizePx: Float,
+        val strokeWidthPx: Float,
+        /** 位图左上角相对「文字绘制原点 (x, baseline)」的偏移 */
+        val offsetX: Float,
+        val offsetY: Float,
+    ) {
+        val byteCount: Int get() = bitmap.byteCount
+    }
+
     init {
         measurePaint.typeface = TYPEFACE
         strokePaint.typeface = TYPEFACE
         strokePaint.style = Paint.Style.STROKE
+        // ★ 圆角连接/端帽是「B 站味」的关键细节：
+        // 默认 MITER 会在汉字撇捺、「的」「A」「V」「W」等尖角处伸出黑色毛刺，
+        // 看起来像描边炸开。改成 ROUND 后黑边顺着字形圆润收口，
+        // 这等价于 Web 端用多方向 text-shadow 模拟出的柔和描边。
+        strokePaint.strokeJoin = Paint.Join.ROUND
+        strokePaint.strokeCap = Paint.Cap.ROUND
+        // 位图里的描边是**纯黑不透明**的：半透明描边在字形自交处（笔画交叉、圆角连接）
+        // 会被叠加两次，透明度一低就露出「字是拼出来的」那种接缝。整体透明度交给贴图阶段。
+        strokePaint.color = DanmakuColor.withAlpha(STROKE_RGB, 255)
     }
 
     // ── 配置与布局 ────────────────────────────────────────────────
@@ -103,45 +152,25 @@ class DanmakuRenderer {
     fun setConfig(config: DanmakuConfig, density: Float) {
         val previous = this.config
 
-        val newTextSizePx = config.textSizeSp * config.textScale * density
         val newAlphaValue = (config.alpha.coerceIn(0f, 1f) * 255f).toInt()
-        val newStrokeWidthPx = config.strokeWidthDp * density
-
-        val textSizeChanged = newTextSizePx != textSizePx || density != this.density
-        val alphaChanged = newAlphaValue != alphaValue
         // 显示区域变了 → 轨道数可能跟着变：这是**轨道布局**变化，不只是「参数」变化
         val areaChanged = config.displayAreaRatio != previous.displayAreaRatio
+
+        this.config = config
+        this.density = density
+        alphaValue = newAlphaValue
+        // 透明度不再烘进任何 Paint：整张文字位图在贴图时统一乘（见 [bitmapPaint]）
+        bitmapPaint.alpha = alphaValue
+
+        // 字号 / 描边 / 基线都依赖「配置 + 画布尺寸」，统一由 applyTextMetrics 重算
+        val textSizeChanged = applyTextMetrics()
+
         // 行高由字号密度决定；速度与固定时长直接喂给轨道分配器
         val layoutChanged = textSizeChanged ||
             areaChanged ||
             config.scrollDurationSeconds != previous.scrollDurationSeconds ||
             config.fixedDurationMs != previous.fixedDurationMs ||
             config.minGapMs != previous.minGapMs
-
-        this.config = config
-        this.density = density
-        textSizePx = newTextSizePx
-        alphaValue = newAlphaValue
-        strokeWidthPx = newStrokeWidthPx
-
-        measurePaint.textSize = textSizePx
-        strokePaint.textSize = textSizePx
-        strokePaint.strokeWidth = strokeWidthPx
-        // 描边色本身就是半透明黑，透明度是「描边自身的 alpha × 用户透明度」，两者都要保留
-        strokePaint.color = DanmakuColor.withAlpha(
-            rgb = STROKE_RGB,
-            alpha = alphaValue * STROKE_ALPHA / 255,
-        )
-        baselineOffset = -measurePaint.fontMetrics.ascent
-
-        // 字号进了这两份缓存：文字宽度缓存与按色 Paint 缓存
-        if (textSizeChanged) {
-            for (item in timeline.items) item.textWidth = 0f
-        }
-        // 不透明度烘进了按色 Paint 缓存
-        if (textSizeChanged || alphaChanged) {
-            fillPaints.clear()
-        }
 
         if (layoutChanged) {
             val tracksRebuilt = applyAllocatorLayout()
@@ -160,8 +189,84 @@ class DanmakuRenderer {
         if (width == canvasWidth && height == canvasHeight) return
         canvasWidth = width
         canvasHeight = height
+        // 画布尺寸变了 → 自适应字号可能变化：重算字号，并失效所有「依赖字号」的缓存
+        // （文字宽度是按旧字号测的、按色 Paint 的 textSize 也是旧的）。
+        applyTextMetrics()
         applyAllocatorLayout()
         reset()
+    }
+
+    /**
+     * 依据当前配置与画布尺寸重算字号 / 描边 / 基线，并失效依赖字号的缓存。
+     *
+     * 「画布」在 `DanmakuView` 里就是**视频画面矩形**（见 `DanmakuView.setContentRect`），
+     * 所以竖屏下字号是按视频本身算的，而不是按铺满整屏的容器算的。
+     *
+     * @return 字号是否变化（调用方据此决定要不要重置轨道落点）
+     */
+    private fun applyTextMetrics(): Boolean {
+        val newTextSizePx = computeTextSizePx()
+        // 描边宽度与字号**同比**（而不是固定的 dp）：字号被自适应放大/缩小后，
+        // 黑边与字形的比例保持不变 —— 否则小画面上 1.6dp 的黑边会把字糊成一团，
+        // 大屏上又细得几乎看不见。参考点：字号 = 16sp 时描边 = strokeWidthDp。
+        val newStrokeWidthPx = config.strokeWidthDp * newTextSizePx / REFERENCE_TEXT_SIZE_SP
+
+        val textSizeChanged = newTextSizePx != textSizePx
+        val strokeChanged = newStrokeWidthPx != strokeWidthPx
+        textSizePx = newTextSizePx
+        strokeWidthPx = newStrokeWidthPx
+
+        measurePaint.textSize = textSizePx
+        strokePaint.textSize = textSizePx
+        strokePaint.strokeWidth = strokeWidthPx
+        baselineOffset = -measurePaint.fontMetrics.ascent
+
+        if (textSizeChanged) {
+            // 字号进了这两份缓存：文字宽度缓存与按色 Paint 缓存
+            for (item in timeline.items) item.textWidth = 0f
+            fillPaints.clear()
+        }
+        if (textSizeChanged || strokeChanged) {
+            // 文字位图是按旧字号 / 旧描边光栅化的
+            glyphCache.clear()
+            glyphCacheBytes = 0
+        }
+        return textSizeChanged
+    }
+
+    /**
+     * 计算最终字号（px）= **画面短边 × 比例 × 用户字号滑杆**。
+     *
+     * ```
+     * 字号 = 画面短边 × 4.5% × textScale × (textSizeSp / 16)
+     * ```
+     *
+     * ### 为什么是「比例 × 滑杆」而不是「滑杆夹在某个区间里」
+     * 早年的写法是 `clamp(画高 × 3.8%, 逻辑字号, 逻辑字号 × 2)` —— 目标值一旦落在区间外，
+     * 滑杆在那一段就**完全失效**：竖屏下 50% 与 100% 算出来是同一个字号，
+     * 拖到 200% 又突然跳到两倍大。改成乘法后，滑杆在**任何屏幕、任何方向上都是线性的**：
+     * 50% 就是一半，200% 就是两倍。
+     *
+     * ### 为什么按短边
+     * - 横屏全屏 / 平板：短边是画面高度；
+     * - 竖屏下的 16:9 视频：短边是那条窄窄的视频高度 —— 字号跟着视频一起变小，
+     *   才不会出现「一条弹幕占掉半个画面」；
+     * - 竖版视频（9:16）：短边是宽度，按高度算会把字撑得过大。
+     *
+     * 上下限（[MIN_FONT_RATIO] / [MAX_FONT_RATIO]）只是脏数据兜底：
+     * 滑杆 50%~200% 对应 2.25%~9%，落在区间之内，正常使用中永远碰不到。
+     */
+    private fun computeTextSizePx(): Float {
+        val shortSide = if (canvasWidth > 0 && canvasHeight > 0) {
+            minOf(canvasWidth, canvasHeight)
+        } else {
+            canvasHeight
+        }
+        val logical = config.textSizeSp * config.textScale * density
+        if (shortSide <= 0) return logical
+        val scaled = shortSide * ADAPTIVE_FONT_RATIO * config.textScale *
+            (config.textSizeSp / REFERENCE_TEXT_SIZE_SP)
+        return scaled.coerceIn(shortSide * MIN_FONT_RATIO, shortSide * MAX_FONT_RATIO)
     }
 
     /**
@@ -180,7 +285,7 @@ class DanmakuRenderer {
         return allocator.updateLayout(
             widthPx = canvasWidth,
             heightPx = config.displayAreaHeightPx(canvasHeight).toInt(),
-            trackHeightPx = config.trackHeightPx(density),
+            trackHeightPx = config.trackHeightPx(textSizePx),
             speedPxPerSecond = speed,
             fixedDurationMs = config.fixedDurationMs,
             minGapMs = config.minGapMs,
@@ -312,12 +417,71 @@ class DanmakuRenderer {
         }
         val baseline = top + baselineOffset
 
-        // 描边可选：默认 1.2dp 细黑边（亮背景下的可读性兜底），
+        // 文字先在位图里按「不透明的黑边 + 原色填充」合成好，再整体乘上用户透明度贴上去。
+        // 详见 [Glyph]：这样字形内部任何重叠都只合成一次，低透明度下不会出现笔画接缝。
+        val glyph = obtainGlyph(item)
+        canvas.drawBitmap(glyph.bitmap, x + glyph.offsetX, baseline + glyph.offsetY, bitmapPaint)
+    }
+
+    /**
+     * 取（或光栅化）一条弹幕的文字位图。
+     *
+     * 命中缓存时**零分配**（`HashMap.get` 不建对象）；未命中才光栅化 —— 那是这条弹幕
+     * 第一次出现在屏幕上的那一帧，之后一路复用。
+     */
+    private fun obtainGlyph(item: DanmakuItem): Glyph {
+        val cached = glyphCache[item.text]
+        if (cached != null &&
+            cached.color == item.color &&
+            cached.textSizePx == textSizePx &&
+            cached.strokeWidthPx == strokeWidthPx
+        ) {
+            return cached
+        }
+
+        val glyph = rasterize(item.text, item.color, item.textWidth)
+        val previous = glyphCache.put(item.text, glyph)
+        if (previous != null) glyphCacheBytes -= previous.byteCount
+        glyphCacheBytes += glyph.byteCount
+        // accessOrder = true → 迭代器的第一个元素就是最久没被用过的那个
+        while (glyphCacheBytes > MAX_GLYPH_CACHE_BYTES && glyphCache.size > 1) {
+            val eldest = glyphCache.entries.first()
+            glyphCacheBytes -= eldest.value.byteCount
+            glyphCache.remove(eldest.key)
+        }
+        return glyph
+    }
+
+    /**
+     * 把一条弹幕画进一张 ARGB_8888 位图。
+     *
+     * 位图内**不带用户透明度**（描边纯黑、填充纯色），透明度在贴图阶段统一乘 ——
+     * 这样半透明叠半透明导致的「笔画拼接缝」就不存在了。
+     */
+    private fun rasterize(text: String, color: Int, textWidth: Float): Glyph {
+        val metrics = measurePaint.fontMetrics
+        // 描边沿字形轮廓居中，向外多出半个线宽；再留 2px 给抗锯齿
+        val pad = ceil(strokeWidthPx / 2f).toInt() + GLYPH_PADDING_PX
+        val width = max(1, ceil(textWidth).toInt() + pad * 2)
+        val height = max(1, ceil(metrics.descent - metrics.ascent).toInt() + pad * 2)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val baseline = pad - metrics.ascent
+        // 描边可选：B 站风格黑边（圆角连接，亮背景下的可读性兜底），
         // 拖到 0 就是「实心」，只画填充层（文档 §8.5 第 6 步）
         if (strokeWidthPx > 0f) {
-            canvas.drawText(item.text, x, baseline, strokePaint)
+            canvas.drawText(text, pad.toFloat(), baseline, strokePaint)
         }
-        canvas.drawText(item.text, x, baseline, paintFor(item.color))
+        canvas.drawText(text, pad.toFloat(), baseline, paintFor(color))
+        return Glyph(
+            bitmap = bitmap,
+            color = color,
+            textSizePx = textSizePx,
+            strokeWidthPx = strokeWidthPx,
+            offsetX = -pad.toFloat(),
+            // 位图顶边 = baseline - (pad - ascent)
+            offsetY = metrics.ascent - pad,
+        )
     }
 
     private fun paintFor(color: Int): Paint {
@@ -330,7 +494,8 @@ class DanmakuRenderer {
         // ★ 颜色与透明度**必须一次合成**：`Paint.color` 是 32 位整体赋值，
         // 拆成「先 paint.alpha = … 再 paint.color = …」会把 alpha 覆盖成 0 ——
         // 弹幕数据里的颜色高 8 位恒为 0（见 DanmakuColor / 文档 §17.3）。
-        paint.color = DanmakuColor.withAlpha(color, alphaValue)
+        // 这里固定填不透明：用户透明度由 [bitmapPaint] 在贴图时整体乘。
+        paint.color = DanmakuColor.withAlpha(color, 255)
         fillPaints.put(color, paint)
         return paint
     }
@@ -379,17 +544,46 @@ class DanmakuRenderer {
 
         const val INITIAL_POOL_SIZE = 256
 
-        /** 描边色（RGB）：黑 */
-        const val STROKE_RGB = 0x000000
+        /**
+         * 默认字号 = 画面**短边** × 4.5%（B 站弹幕常用 3.5%~4.2%，用户反馈 3.8% 偏小）。
+         * 画布 = 视频画面矩形，见 [computeTextSizePx]。
+         */
+        const val ADAPTIVE_FONT_RATIO = 0.045f
 
         /**
-         * 描边自身的不透明度（0xC0 ≈ 75% 黑）。
+         * 字号下限：画面短边的 1.5%。
          *
-         * 与用户透明度相乘后再交给 [DanmakuColor.withAlpha]，
-         * 这样「描边别糊住画面」和「用户调的透明度」两个诉求都能满足
-         * （早年这里直接写 `strokePaint.alpha = …`，会被随后的 `color` 赋值覆盖掉）。
+         * 只是脏数据兜底 —— 字号滑杆 50% 对应 2.25%，正常使用时碰不到这条线。
          */
-        const val STROKE_ALPHA = 0xC0
+        const val MIN_FONT_RATIO = 0.015f
+
+        /**
+         * 字号上限：画面短边的 12%。
+         *
+         * 同上，滑杆 200% 对应 9%，离这条线还很远；它的作用是防止异常配置把字撑到半屏。
+         */
+        const val MAX_FONT_RATIO = 0.12f
+
+        /**
+         * 字号与描边的换算基准：`textSizeSp = 16` 时描边宽度 = `strokeWidthDp`。
+         *
+         * 与 `DanmakuConfig.textSizeSp` 的默认值保持一致（改一处必须改两处）。
+         */
+        const val REFERENCE_TEXT_SIZE_SP = 16f
+
+        /** 文字位图四周留的抗锯齿余量（px），描边自身的半个线宽另算。 */
+        const val GLYPH_PADDING_PX = 2
+
+        /**
+         * 文字位图缓存的内存上限（字节）。
+         *
+         * 一条 20 字、字号 48px 的弹幕约 270 KB，8 MB 大约能存 30 条 ——
+         * 屏幕上的同屏弹幕通常也就十几二十条，够用；超出后按 LRU 淘汰。
+         */
+        const val MAX_GLYPH_CACHE_BYTES = 8 * 1024 * 1024
+
+        /** 描边色（RGB）：黑 */
+        const val STROKE_RGB = 0x000000
 
         val TYPEFACE: Typeface = Typeface.DEFAULT_BOLD
 

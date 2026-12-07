@@ -15,10 +15,13 @@ import kotlin.math.round
  */
 object DanmakuPreferenceCodec {
 
-    const val DEFAULT_ALPHA_PERCENT = 100
+    /** B 站弹幕默认略带透明（80%），既能看清又能透出画面。 */
+    const val DEFAULT_ALPHA_PERCENT = 80
     const val DEFAULT_TEXT_SCALE_PERCENT = 100
     const val DEFAULT_SCROLL_SECONDS = 8f
-    const val DEFAULT_STROKE_DP = 1.2f
+
+    /** B 站风格黑边默认宽度（dp）。见 [com.solidplayer.core.danmaku.model.DanmakuConfig.strokeWidthDp] 的说明。 */
+    const val DEFAULT_STROKE_DP = 1.6f
 
     /** 显示区域默认**整屏** —— 老用户装上这个版本，观感与之前完全一致，不会被静默改掉。 */
     const val DEFAULT_DISPLAY_AREA_PERCENT = 100
@@ -37,7 +40,7 @@ object DanmakuPreferenceCodec {
     /**
      * 描边宽度 0 ~ 3dp：0 = 实心，3dp 已经是「字被黑边糊住」的极限。
      *
-     * 默认 1.2dp（淡黑边）—— 白字落在亮背景上时的可读性兜底。
+     * 默认 1.6dp（B 站风格黑边）—— 白字落在亮背景上时的可读性兜底。
      */
     const val MIN_STROKE_DP = 0f
     const val MAX_STROKE_DP = 3f
@@ -121,7 +124,7 @@ data class DanmakuPreferences(
     val alphaPercent: Int = DanmakuPreferenceCodec.DEFAULT_ALPHA_PERCENT,
     val textScalePercent: Int = DanmakuPreferenceCodec.DEFAULT_TEXT_SCALE_PERCENT,
     val scrollSeconds: Float = DanmakuPreferenceCodec.DEFAULT_SCROLL_SECONDS,
-    /** 描边宽度（dp）；0 = 实心，默认 1.2dp 细黑边 */
+    /** 描边宽度（dp）；0 = 实心，默认 1.6dp B 站风格黑边 */
     val strokeWidthDp: Float = DanmakuPreferenceCodec.DEFAULT_STROKE_DP,
     /**
      * 弹幕显示区域占画面高度的百分比（**自顶部起算**），100 = 整屏。

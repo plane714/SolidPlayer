@@ -74,9 +74,9 @@ class DanmakuPreferenceCodecTest {
     @Test
     fun `默认带一点描边而不是实心`() {
         // 回归点：默认值一旦退回 0，白字落在亮背景上就糊成一片
-        assertEquals(1.2f, DanmakuPreferenceCodec.DEFAULT_STROKE_DP, 1e-6f)
-        assertEquals(1.2f, configOf().strokeWidthDp, 1e-6f)
-        assertEquals(1.2f, DanmakuPreferences().config.strokeWidthDp, 1e-6f)
+        assertEquals(1.6f, DanmakuPreferenceCodec.DEFAULT_STROKE_DP, 1e-6f)
+        assertEquals(1.6f, configOf().strokeWidthDp, 1e-6f)
+        assertEquals(1.6f, DanmakuPreferences().config.strokeWidthDp, 1e-6f)
     }
 
     @Test
@@ -182,7 +182,7 @@ class DanmakuPreferenceCodecTest {
     @Test
     fun `默认偏好等于文档默认值`() {
         val prefs = DanmakuPreferences()
-        assertEquals(1f, prefs.config.alpha, 1e-6f)
+        assertEquals(0.8f, prefs.config.alpha, 1e-6f)
         assertEquals(1f, prefs.config.textScale, 1e-6f)
         assertEquals(8f, prefs.config.scrollDurationSeconds, 1e-6f)
         assertTrue(prefs.config.strokeWidthDp > 0f)

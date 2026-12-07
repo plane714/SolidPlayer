@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -17,7 +18,6 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,14 +47,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -89,9 +90,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1088,8 +1093,10 @@ private fun PlayerBottomBar(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // 控制行：竖屏下多个控件挤在一行，靠 [compact] 把每项的宽度各收一档
-        // （图标 44dp、按钮内边距 8dp、「倍速」二字省掉），否则会互相顶到换行。
+        // 控制行：按参考图重排 —— 左侧是「弹幕开关 / 弹幕设置」两个图标，
+        // 右侧依次是「下一集 / 字幕 / 倍速」，全屏按钮固定在整行最右（屏幕右下角）。
+        // 两个弹幕图标做成 B 站那种「带天线的屏幕 + 弹字 + 右下角徽标」的样式且不带文字，
+        // 字幕与倍速只留文字，竖屏一行才排得开。
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onTogglePlay, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
@@ -1099,19 +1106,13 @@ private fun PlayerBottomBar(
                 )
             }
             DanmakuToggle(enabled = danmakuEnabled, compact = compact, onClick = onToggleDanmaku)
-            SubtitleTrackButton(
-                tracks = subtitleTracks,
-                expanded = subtitleMenuOpen,
-                compact = compact,
-                onExpandedChange = onSubtitleMenuOpenChange,
-                onTrackSelected = onSubtitleTrackSelected,
-                onSubtitleOff = onSubtitleOff,
-            )
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(iconButtonSize)) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = "弹幕设置",
-                    tint = Color.White,
+                DanmakuScreenIcon(
+                    badge = DanmakuGlyphBadge.Gear,
+                    frameTint = Color.White,
+                    badgeTint = Color.White,
+                    compact = compact,
+                    modifier = Modifier.semantics { contentDescription = "弹幕设置" },
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -1120,6 +1121,14 @@ private fun PlayerBottomBar(
                 nextEpisodeTitle = nextEpisodeTitle,
                 compact = compact,
                 onClick = onNextEpisode,
+            )
+            SubtitleTrackButton(
+                tracks = subtitleTracks,
+                expanded = subtitleMenuOpen,
+                compact = compact,
+                onExpandedChange = onSubtitleMenuOpenChange,
+                onTrackSelected = onSubtitleTrackSelected,
+                onSubtitleOff = onSubtitleOff,
             )
             SpeedButton(
                 speed = speed,
@@ -1233,27 +1242,104 @@ private fun PlayerProgressBar(
     }
 }
 
-/** 弹幕开关。用「弹」字方块而不是图标 —— 弹幕这个概念没有通用的图形符号。 */
+/** 弹幕图标右下角的小徽标：开关用对勾、设置用齿轮。 */
+private enum class DanmakuGlyphBadge { Check, Gear }
+
+/**
+ * B 站风格的「弹幕」图标：一只带兔耳天线的电视屏幕框，屏内是「弹」字，
+ * 右下角叠一枚小徽标（开关 → 对勾；设置 → 齿轮）。
+ *
+ * 参照参考图里弹幕开关 / 弹幕设置两枚图标绘制，而不是套一个通用 Material 图标 ——
+ * 「弹幕」这个概念没有通用的图形符号，而「屏幕 + 弹字」一眼就能认出来。
+ *
+ * @param frameTint 屏幕框、天线、「弹」字的颜色
+ * @param badgeTint 右下角徽标的颜色（开关打开时用强调色，关闭时压暗）
+ */
+@Composable
+private fun DanmakuScreenIcon(
+    badge: DanmakuGlyphBadge,
+    frameTint: Color,
+    badgeTint: Color,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val glyphSize = if (compact) 22.dp else 24.dp
+    val strokeDp = if (compact) 1.4.dp else 1.6.dp
+    val badgeSize = if (compact) 11.dp else 12.dp
+    Box(modifier = modifier.size(glyphSize)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val sw = strokeDp.toPx()
+            // 屏幕区占下方约 3/4，顶部留出天线高度
+            val screenTop = h * 0.26f
+            val screenLeft = sw / 2f + w * 0.04f
+            val screenRight = w - sw / 2f - w * 0.04f
+            val screenBottom = h - sw / 2f
+            val corner = CornerRadius(w * 0.16f, w * 0.16f)
+            // 兔耳天线：两道斜线从屏幕上沿向左右上方张开
+            drawLine(
+                color = frameTint,
+                start = Offset(w * 0.34f, screenTop + sw * 0.2f),
+                end = Offset(w * 0.15f, h * 0.03f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = frameTint,
+                start = Offset(w * 0.66f, screenTop + sw * 0.2f),
+                end = Offset(w * 0.85f, h * 0.03f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+            drawRoundRect(
+                color = frameTint,
+                topLeft = Offset(screenLeft, screenTop),
+                size = Size(screenRight - screenLeft, screenBottom - screenTop),
+                cornerRadius = corner,
+                style = Stroke(width = sw),
+            )
+        }
+        // 「弹」字放在屏幕区正中（比整框中心略低，让开天线）
+        Text(
+            text = "弹",
+            color = frameTint,
+            fontSize = if (compact) 9.sp else 10.sp,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = glyphSize * 0.12f),
+        )
+        // 右下角徽标
+        Icon(
+            imageVector = when (badge) {
+                DanmakuGlyphBadge.Check -> Icons.Filled.Check
+                DanmakuGlyphBadge.Gear -> Icons.Filled.Settings
+            },
+            contentDescription = null,
+            tint = badgeTint,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(badgeSize),
+        )
+    }
+}
+
+/** 弹幕开关。图标样式照参考图：带天线的屏幕 + 「弹」字，右下角对勾随开关变色。 */
 @Composable
 private fun DanmakuToggle(enabled: Boolean, compact: Boolean, onClick: () -> Unit) {
-    val tint = if (enabled) Accent else Color(0x99FFFFFF)
-    TextButton(
+    IconButton(
         onClick = onClick,
-        contentPadding = toggleContentPadding(compact),
+        modifier = Modifier
+            .size(if (compact) 44.dp else 48.dp)
+            .semantics {
+                contentDescription = if (enabled) "关闭弹幕" else "开启弹幕"
+            },
     ) {
-        Box(
-            modifier = Modifier
-                .size(if (compact) 18.dp else 20.dp)
-                .border(width = 1.dp, color = tint, shape = RoundedCornerShape(4.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(text = "弹", color = tint, fontSize = if (compact) 10.sp else 11.sp)
-        }
-        Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
-        Text(
-            text = "弹幕",
-            color = if (enabled) Color.White else Color(0x99FFFFFF),
-            fontSize = if (compact) 12.sp else 13.sp,
+        DanmakuScreenIcon(
+            badge = DanmakuGlyphBadge.Check,
+            frameTint = if (enabled) Color.White else Color(0x99FFFFFF),
+            badgeTint = if (enabled) Accent else Color(0x59FFFFFF),
+            compact = compact,
         )
     }
 }
@@ -1276,21 +1362,14 @@ private fun SubtitleTrackButton(
     onTrackSelected: (Int) -> Unit,
     onSubtitleOff: () -> Unit,
 ) {
-    // 有任一条轨道被选中 → 认为字幕是「开」的，用强调色；否则用暗色
+    // 有任一条轨道被选中 → 认为字幕是「开」的，用亮白；否则用暗白
     val active = tracks.any { it.selected }
-    val tint = if (active) Accent else Color(0x99FFFFFF)
     Box {
         TextButton(
             onClick = { onExpandedChange(true) },
             contentPadding = toggleContentPadding(compact),
         ) {
-            Icon(
-                imageVector = Icons.Filled.Subtitles,
-                contentDescription = "选择字幕轨道",
-                tint = tint,
-                modifier = Modifier.size(if (compact) 16.dp else 18.dp),
-            )
-            Spacer(Modifier.width(if (compact) 2.dp else 4.dp))
+            // 参考图里「字幕」是纯文字、不带图标
             Text(
                 text = "字幕",
                 color = if (active) Color.White else Color(0x99FFFFFF),
@@ -1372,10 +1451,9 @@ private fun SpeedButton(
             onClick = { onExpandedChange(true) },
             contentPadding = toggleContentPadding(compact),
         ) {
-            // 紧凑态省掉「倍速」二字：`1.0x` 在播放器语境里没有别的解释，
-            // 而竖屏那一行最缺的就是宽度
+            // 参考图里「倍速」是纯文字；当前倍速在展开菜单里高亮显示
             Text(
-                text = if (compact) formatSpeed(speed) else "倍速 ${formatSpeed(speed)}",
+                text = "倍速",
                 color = Color.White,
                 fontSize = if (compact) 12.sp else 13.sp,
             )
@@ -1789,6 +1867,11 @@ private fun LabeledSlider(
  * 控制层则完全交给上层的 Compose 浮层：`PlayerView` 自带控件已关闭，
  * 它既不受 DanmakuView 遮挡，也不需要在两种坐标系之间做换算。
  *
+ * **弹幕只画在视频画面之内**：弹幕层铺满整个容器，而画面是等比适应摆放的
+ * （竖屏下一个 16:9 视频只占中间一条，上下都是黑边）。所以这里监听视频 Surface 的布局，
+ * 把它的真实矩形同步给 [DanmakuView.setContentRect] —— 弹幕的显示范围、轨道数、
+ * 字号全部按视频本身算，不会飘到黑边上。
+ *
  * **字幕**由 `PlayerView` 内置的字幕层渲染（`PlayerView.subtitleView`），
  * 所以这里要把 PlayerView 也交出去 —— 只有拿到它才能改字幕字号与描边（见 [applySubtitleStyle]）。
  */
@@ -1824,11 +1907,42 @@ private fun VideoSurface(
                     )
                 }
                 addView(danmakuView)
+
+                // 视频 Surface 的矩形一变（起播拿到宽高、旋屏、换集）就重新同步。
+                // 容器自己也挂一个：旋屏时根布局先变，Surface 的位置可能后一步才更新，
+                // 两个监听一起兜住「位置变了但尺寸没变」的情况。
+                val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    syncDanmakuContentRect(playerView, danmakuView)
+                }
+                playerView.videoSurfaceView?.addOnLayoutChangeListener(layoutListener)
+                addOnLayoutChangeListener(layoutListener)
+
                 onPlayerViewReady(playerView)
                 onDanmakuViewReady(danmakuView)
             }
         },
     )
+}
+
+/**
+ * 把视频画面的真实矩形（换算到弹幕层坐标系）交给弹幕层。
+ *
+ * 用 `getLocationInWindow` 而不是直接读 `left/top`：视频 Surface 嵌在 `PlayerView`
+ * 内部的 `AspectRatioFrameLayout` 里，直接读拿到的是相对那个父容器的坐标。
+ *
+ * 拿不到 Surface（尚未布局 / 宽高为 0）时什么都不做 —— 弹幕层保持「铺满容器」的旧行为，
+ * 等下一次布局回调再纠正。
+ */
+private fun syncDanmakuContentRect(playerView: PlayerView, danmakuView: DanmakuView) {
+    val surface = playerView.videoSurfaceView ?: return
+    if (surface.width <= 0 || surface.height <= 0) return
+    val surfacePos = IntArray(2)
+    val danmakuPos = IntArray(2)
+    surface.getLocationInWindow(surfacePos)
+    danmakuView.getLocationInWindow(danmakuPos)
+    val left = surfacePos[0] - danmakuPos[0]
+    val top = surfacePos[1] - danmakuPos[1]
+    danmakuView.setContentRect(left, top, left + surface.width, top + surface.height)
 }
 
 /**
