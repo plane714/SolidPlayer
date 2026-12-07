@@ -4,13 +4,17 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -101,10 +105,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -304,6 +312,9 @@ fun PlayerScreen(
     // 播放器与弹幕引擎的生命周期都挂在 Composable 上，离开页面即释放。
     // 「下一集」是原地换源（见 PlayerViewModel.switchEpisode），不会重建这两者。
     val solidPlayer = remember { SolidPlayer(context) }
+
+    // 媒体会话 + 系统媒体通知（控制中心 / 通知栏的播放控件），与播放器同生共死。
+    val mediaSession = remember(solidPlayer) { PlaybackMediaSession(context, solidPlayer.player) }
     var engine by remember { mutableStateOf<DanmakuEngine?>(null) }
     /** 拿到 PlayerView 才能设置内置字幕层的样式（字号 / 描边 / 去黑底） */
     var playerView by remember { mutableStateOf<PlayerView?>(null) }
@@ -377,6 +388,8 @@ fun PlayerScreen(
             }
             viewModel.savePosition(solidPlayer.player.currentPosition, solidPlayer.player.safeDuration())
             engine?.release()
+            // 先撤会话与通知，再释放播放器：会话还握着播放器的引用，反过来会漏一个会话。
+            mediaSession.release()
             solidPlayer.release()
         }
     }
@@ -401,6 +414,46 @@ fun PlayerScreen(
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    // ── 退到后台 / 熄屏：自动暂停（文档 §33）─────────────────────
+    //
+    // 播放页不提供后台播放：切到后台还继续出声，既没有画面、也谈不上「在看」，
+    // 之前还因为没有媒体会话导致用户连一个能按暂停的地方都没有。
+    // `ON_STOP` 是「界面完全不可见」的那一刻 —— 按 Home、回桌面、熄屏都会走到；
+    // 分屏 / 弹窗这类「还看得见」的情况只到 `ON_PAUSE`，不打断播放。
+    //
+    // 回到前台**不自动恢复**：用户可能已经忘了自己停在哪儿，交给他们点一下播放。
+    // 通知栏的播放按钮是显式动作，那种情况下恢复播放是用户自己的选择。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, solidPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
+            val player = solidPlayer.player
+            // playWhenReady 而不是 isPlaying：正在缓冲、还没出声时也要一并按停，
+            // 否则缓冲一完成就会在后台自己响起来
+            if (!player.playWhenReady) return@LifecycleEventObserver
+            solidPlayer.pause()
+            viewModel.savePosition(player.currentPosition, player.safeDuration())
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // ── 通知权限（Android 13+）──────────────────────────────────
+    //
+    // 没有它媒体通知不会显示，系统控制中心也就没有那块播放控件。
+    // 放在进入播放页时申请：这个权限只服务于「播放控件」，在首页弹没有任何上下文。
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 拒绝就算了：播放本身不受影响，只是没有系统控件 */ }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
 
     // ── 播放状态：来自播放器回调，不靠按钮点击手动维护 ────────────
@@ -441,9 +494,22 @@ fun PlayerScreen(
     }
 
     // ── 起播：播放器启动**不等**弹幕 ─────────────────────────────
+    //
+    // 标题 / 副标题一并塞进 MediaItem 的元数据：系统媒体控件上显示的就是它们
+    // （见 PlaybackMediaSession）。
     LaunchedEffect(state.uri, state.startPositionMs) {
         val uri = state.uri ?: return@LaunchedEffect
-        solidPlayer.setMedia(Uri.parse(uri), startPositionMs = state.startPositionMs)
+        solidPlayer.setMedia(
+            uri = Uri.parse(uri),
+            startPositionMs = state.startPositionMs,
+            title = state.fileName,
+            subtitle = state.episodeLabel,
+        )
+    }
+
+    // 通知上的两行文字跟着当前文件与集数走（「下一集」原地换源后要跟着换）
+    LaunchedEffect(state.fileName, state.episodeLabel) {
+        mediaSession.updateMetadata(state.fileName, state.episodeLabel.orEmpty())
     }
 
     // ── 撤掉遮画面的黑幕（消「进页一闪满屏」）─────────────────────

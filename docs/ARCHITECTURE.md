@@ -2648,3 +2648,57 @@ API ≤ 28 删共享目录文件仍走 `java.io.File`，只有 READ 删不掉；
 - `:app:assembleRelease --offline` → 见发布包 `solidplayer-0.5.6-release.apk`
 - 改动面：`core/danmaku/.../render/DanmakuRenderer.kt`（`PlayerScreen` / `SubtitlePreferenceCodec` 的字幕改动已回退）
 - 零新依赖、DB 不变。
+
+---
+
+## 33. 系统媒体控件 + 退后台自动暂停（2026-12-07）
+
+### 33.1 需求
+
+> 1. 播放视频时，手机系统控制中心不会显示媒体状态控件
+> 2. 播放视频时退出软件到后台，视频不会暂停，还能听到声音
+
+两条是同一个根因的两面：**系统不知道有个东西在播**。
+
+### 33.2 根因
+
+| 现象 | 根因 |
+|---|---|
+| 控制中心 / 通知栏没有播放控件 | 播放页只有一个裸 `ExoPlayer`：没有 `MediaSession`，也没有任何通知。系统界面无从得知「有媒体在播」，自然不会画控件 |
+| 退后台还在出声 | 播放页没有挂任何生命周期回调。`ExoPlayer` 不在乎界面可不可见，`playWhenReady` 一直是 true；而没有会话 → 没有通知 → 用户连一个能按暂停的地方都没有 |
+
+### 33.3 落地
+
+| 位置 | 改动 |
+|---|---|
+| `app/.../ui/player/PlaybackMediaSession.kt`（新增） | 用 `media3-session` 建 `MediaSession` 绑住播放器，并维持一条 **MediaStyle 媒体通知**：小图标、标题 / 副标题、快退 15s / 播放暂停 / 快进 15s 三个按钮、点标题区域回 App（`setSessionActivity`）。只在「有片源且已过 `IDLE`」期间存在，离开播放页即撤 |
+| `app/.../ui/player/PlaybackActionReceiver.kt`（新增） | 通知按钮的落点（显式 Intent、`exported=false`），把动作名转给当前唯一的会话 |
+| `PlayerScreen` | 创建 / 释放会话；`LaunchedEffect` 把文件名与「第 N 集 / 共 M 集」喂给通知；`ON_STOP` 时自动暂停并落库进度；进入播放页时申请 `POST_NOTIFICATIONS` |
+| `SolidPlayer.setMedia` | 多两个参数：标题 / 副标题写进 `MediaItem.MediaMetadata`（系统控件的标题来自会话上报的元数据，不给就是空标题） |
+| `AndroidManifest.xml` | `POST_NOTIFICATIONS` 权限 + 接收器声明 |
+| `libs.versions.toml` / `app/build.gradle.kts` | 新增 `androidx.media3:media3-session`（与 exoplayer 同版本 1.11.1） |
+
+### 33.4 取舍
+
+- **不用 `MediaSessionService`**：那是「播放器住进服务、界面用 `MediaController` 遥控」的路子，为后台长期播放而生。
+  本项目**退后台即暂停**，不需要前台服务；而把播放器搬进服务意味着播放页里直接读 `player` 的
+  弹幕时钟、字幕轨道、手势、轮询全部要重写一遍（`MediaController` 还是异步连接的），风险远大于收益。
+- **通知按钮用自建静态接收器**，而不是 media3 的 `MediaNotification.ActionFactory`：
+  后者的默认实现要求会话归属 `MediaSessionService`（`DefaultActionFactory(MediaSessionService)`），本项目的会话在界面里，用不了。
+- **`ON_STOP` 而不是 `ON_PAUSE`**：`ON_PAUSE` 在分屏、弹窗、被其它应用短暂遮挡时也会触发，
+  那些情况画面还看得见，不该打断；`ON_STOP` 才是「完全不可见」（按 Home、回桌面、熄屏）。
+- **回到前台不自动恢复**：用户可能已经忘了自己停在哪儿，交给他们点一下播放。
+  通知栏上的播放按钮属于显式动作，那种情况下恢复播放（哪怕在后台）按的是用户自己的意图。
+- **暂停后通知保留、且可划掉**（`setOngoing` 只在播放中为 true）：既不丢控制入口，也不挡着用户清通知。
+- **通知不跟进度刷新**：通知上的进度条由系统控件直接读会话的播放状态（会话自己周期上报位置），
+  每 200ms 重发一次通知纯属浪费；只在播放状态 / 片源 / 元数据变化时重发。
+- **权限在播放页申请而不是启动时**：它只服务于播放控件，在首页弹没有上下文。
+
+### 33.5 验证
+
+- `:app:assembleDebug`（在线拉取新增的 `media3-session` 后，`--offline` 也可构建）→ BUILD SUCCESSFUL
+- `:app:assembleRelease --offline` → 见发布包 `solidplayer-0.5.7-release.apk`（versionCode 18，2.97 MB）
+- 改动面：`app/.../ui/player/{PlayerScreen,PlaybackMediaSession,PlaybackActionReceiver}.kt`、
+  `core/player/.../SolidPlayer.kt`、`AndroidManifest.xml`、`libs.versions.toml`、`app/build.gradle.kts`
+- 新增依赖：`androidx.media3:media3-session:1.11.1`；DB 不变。
+- 真机验证待做：播放时下拉控制中心应出现媒体控件；按 Home / 熄屏后应立即静音且进度已保存。

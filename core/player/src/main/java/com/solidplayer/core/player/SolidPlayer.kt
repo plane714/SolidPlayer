@@ -3,6 +3,7 @@ package com.solidplayer.core.player
 import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
@@ -47,9 +48,24 @@ class SolidPlayer(context: Context) {
 
     /**
      * 加载媒体并起播。[uri] 可以是 `content://` 或 `file://`。
+     *
+     * [title] / [subtitle] 只进 `MediaItem` 的 `MediaMetadata`：
+     * 播放页的 `MediaSession`（见 app 模块的 `PlaybackMediaSession`）会把它们报给系统，
+     * 控制中心 / 通知栏的媒体控件上显示的就是这两行 —— 不给的话系统只会显示一个空标题。
+     * 与播放本身无关，缺省即为 null。
      */
-    fun setMedia(uri: Uri, startPositionMs: Long = 0L, autoPlay: Boolean = true) {
-        player.setMediaItem(MediaItem.fromUri(uri))
+    fun setMedia(
+        uri: Uri,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true,
+        title: String? = null,
+        subtitle: String? = null,
+    ) {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title?.takeIf { it.isNotBlank() })
+            .setArtist(subtitle?.takeIf { it.isNotBlank() } ?: DEFAULT_ARTIST)
+            .build()
+        player.setMediaItem(MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build())
         player.prepare()
         if (startPositionMs > 0L) {
             // prepare 之后再 seek，避免 seek 落在未准备好的时间轴上被丢弃
@@ -152,6 +168,9 @@ class SolidPlayer(context: Context) {
     private companion object {
         /** Media3 `C.TRACK_TYPE_TEXT` 的数值常量，避免为这一个常量引入 C 的整包依赖。 */
         const val TRACK_TYPE_TEXT = 3
+
+        /** 元数据里没有副标题时的兜底（系统媒体控件的第二行）。 */
+        const val DEFAULT_ARTIST = "SolidPlayer"
 
         /**
          * 轨道标签：**优先用字幕轨原来的名字**（容器里的轨道标题 `Format.label` 原样照搬），

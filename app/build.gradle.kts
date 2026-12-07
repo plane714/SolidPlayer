@@ -25,8 +25,8 @@ android {
         applicationId = "com.solidplayer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 17
-        versionName = "0.5.6"
+        versionCode = 18
+        versionName = "0.5.7"
     }
 
     buildFeatures {
@@ -120,6 +120,8 @@ dependencies {
     // 播放
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+    // 媒体会话 + 媒体通知：系统控制中心 / 通知栏里的播放控件（见 PlaybackMediaSession）
+    implementation(libs.androidx.media3.session)
 
     // DI
     implementation(libs.hilt.android)

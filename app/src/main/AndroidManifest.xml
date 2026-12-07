@@ -36,6 +36,13 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
 
     <!--
+        播放页的「系统媒体控件」要靠一条媒体通知才能出现在通知栏 / 控制中心
+        （MediaSession 只负责把播放状态报给系统，通知本身仍受 Android 13+ 的通知权限管）。
+        申请时机在进入播放页时（见 PlayerScreen），不在启动时打扰用户。
+    -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
         关闭「预测性返回」的系统预览动画。
         对 Android 13~15 有效；Android 16（API 36）起系统对 targetSdk >= 36 的应用
         默认开启该行为、此属性可能被忽略 —— 所以真正的兜底是 SolidPlayerNavHost 里
@@ -65,6 +72,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            媒体通知上「快退 15s / 播放暂停 / 快进 15s」三个按钮的落点。
+            只接收本应用自己发来的显式 Intent（exported=false），不响应外部广播。
+        -->
+        <receiver
+            android:name=".ui.player.PlaybackActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>
