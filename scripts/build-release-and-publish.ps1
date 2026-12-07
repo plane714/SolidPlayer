@@ -1,4 +1,4 @@
-# 用法：
+﻿# 用法：
 #   pwsh -File scripts/build-release-and-publish.ps1
 #
 # 每次执行做三件事：
