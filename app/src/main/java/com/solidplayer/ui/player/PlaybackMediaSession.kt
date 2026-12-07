@@ -170,17 +170,19 @@ class PlaybackMediaSession(context: Context, private val player: Player) {
             .setContentIntent(openAppPendingIntent())
             .addAction(
                 Media3R.drawable.media3_icon_skip_back_15,
-                "快退 15 秒",
+                appContext.getString(R.string.player_notif_rewind_15),
                 ACTION_REWIND,
             )
             .addAction(
                 if (playing) Media3R.drawable.media3_icon_pause else Media3R.drawable.media3_icon_play,
-                if (playing) "暂停" else "播放",
+                appContext.getString(
+                    if (playing) R.string.player_notif_pause else R.string.player_notif_play,
+                ),
                 ACTION_TOGGLE,
             )
             .addAction(
                 Media3R.drawable.media3_icon_skip_forward_15,
-                "快进 15 秒",
+                appContext.getString(R.string.player_notif_forward_15),
                 ACTION_FORWARD,
             )
 
@@ -198,11 +200,11 @@ class PlaybackMediaSession(context: Context, private val player: Player) {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                "播放控制",
+                appContext.getString(R.string.player_notif_channel_name),
                 // LOW：出现在通知栏与控制中心，但**不**响铃、不弹横幅
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "正在播放的视频及其播放控制"
+                description = appContext.getString(R.string.player_notif_channel_description)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },

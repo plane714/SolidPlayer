@@ -15,10 +15,12 @@ import com.solidplayer.core.data.preference.SubtitlePreferences
 import com.solidplayer.core.data.preference.ThemeMode
 import com.solidplayer.core.data.preference.ThemePreferenceStore
 import com.solidplayer.core.data.preference.ThemePreferences
+import com.solidplayer.R
 import com.solidplayer.core.data.repository.DanmakuCacheStats
 import com.solidplayer.core.data.repository.DanmakuRepository
 import com.solidplayer.ui.common.ThumbnailCacheStats
 import com.solidplayer.ui.common.ThumbnailCacheStore
+import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.common.VideoThumbnailCache
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +33,7 @@ import javax.inject.Inject
 sealed interface VerifyResult {
     data object Ok : VerifyResult
 
-    data class Error(val message: String) : VerifyResult
+    data class Error(val message: UiText) : VerifyResult
 }
 
 data class SettingsUiState(
@@ -56,7 +58,7 @@ data class SettingsUiState(
     val subtitlePrefs: SubtitlePreferences = SubtitlePreferences(),
     /** 外观偏好（「外观」一级菜单里编辑的就是这一份；MainActivity 读的是同一份）。 */
     val themePrefs: ThemePreferences = ThemePreferences(),
-    val hint: String? = null,
+    val hint: UiText? = null,
 ) {
     val inputComplete: Boolean get() = appId.isNotBlank() && appSecret.isNotBlank()
 }
@@ -140,7 +142,7 @@ class SettingsViewModel @Inject constructor(
     fun testConnection() {
         val snapshot = _state.value
         if (!snapshot.inputComplete) {
-            _state.update { it.copy(hint = "请先填写 AppId 与 AppSecret") }
+            _state.update { it.copy(hint = UiText.res(R.string.settings_hint_fill_credentials)) }
             return
         }
         _state.update { it.copy(verifying = true, verifyResult = null) }
@@ -154,7 +156,7 @@ class SettingsViewModel @Inject constructor(
                     verifying = false,
                     verifyResult = when (result) {
                         is ApiResult.Success -> VerifyResult.Ok
-                        is ApiResult.Failure -> VerifyResult.Error(result.message)
+                        is ApiResult.Failure -> VerifyResult.Error(UiText.Raw(result.message))
                     },
                 )
             }
@@ -164,12 +166,14 @@ class SettingsViewModel @Inject constructor(
     fun save() {
         val snapshot = _state.value
         if (!snapshot.inputComplete) {
-            _state.update { it.copy(hint = "请先填写 AppId 与 AppSecret") }
+            _state.update { it.copy(hint = UiText.res(R.string.settings_hint_fill_credentials)) }
             return
         }
         viewModelScope.launch {
             credentialRepository.save(snapshot.appId.trim(), snapshot.appSecret.trim())
-            _state.update { it.copy(hint = "已保存", verifyResult = null) }
+            _state.update {
+                it.copy(hint = UiText.res(R.string.settings_hint_saved), verifyResult = null)
+            }
         }
     }
 
@@ -187,7 +191,7 @@ class SettingsViewModel @Inject constructor(
                     secretVisible = false,
                     confirmClear = false,
                     verifyResult = null,
-                    hint = "凭据已清除",
+                    hint = UiText.res(R.string.settings_hint_credentials_cleared),
                 )
             }
         }
@@ -337,7 +341,11 @@ class SettingsViewModel @Inject constructor(
                 it.copy(
                     clearingCache = false,
                     cacheStats = stats,
-                    hint = if (removed > 0) "已清理 $removed 个剧集的弹幕缓存" else "没有可清理的缓存",
+                    hint = if (removed > 0) {
+                        UiText.res(R.string.settings_hint_danmaku_cache_cleared, removed)
+                    } else {
+                        UiText.res(R.string.settings_hint_no_danmaku_cache)
+                    },
                 )
             }
         }
@@ -371,7 +379,11 @@ class SettingsViewModel @Inject constructor(
                 it.copy(
                     clearingThumbnailCache = false,
                     thumbnailStats = stats,
-                    hint = if (removed > 0) "已清除 $removed 张缩略图缓存" else "没有可清除的缩略图缓存",
+                    hint = if (removed > 0) {
+                        UiText.res(R.string.settings_hint_thumbnail_cache_cleared, removed)
+                    } else {
+                        UiText.res(R.string.settings_hint_no_thumbnail_cache)
+                    },
                 )
             }
         }

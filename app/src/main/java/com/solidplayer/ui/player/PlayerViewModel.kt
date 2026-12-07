@@ -3,6 +3,7 @@ package com.solidplayer.ui.player
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.solidplayer.R
 import com.solidplayer.core.danmaku.model.DanmakuConfig
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
@@ -18,6 +19,7 @@ import com.solidplayer.core.data.preference.SubtitlePreferences
 import com.solidplayer.core.data.repository.DanmakuRepository
 import com.solidplayer.core.data.repository.MatchRepository
 import com.solidplayer.core.data.repository.MediaRepository
+import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,7 +54,7 @@ data class PlayerUiState(
     val danmakuCount: Int = 0,
     /** 被屏蔽词挡掉的条数 */
     val blockedCount: Int = 0,
-    val danmakuStatus: String = "正在准备…",
+    val danmakuStatus: UiText = UiText.res(R.string.player_status_preparing),
     val timeline: DanmakuTimeline? = null,
     /** 弹幕加载失败（可重试）—— 顶部提示条据此显示「重试」按钮 */
     val retryable: Boolean = false,
@@ -77,7 +79,7 @@ data class PlayerUiState(
     val playlist: List<PlaylistEntry>? = null,
     /** 当前文件在连播列表里的下标；-1 表示不在列表里（未识别） */
     val currentIndex: Int = -1,
-    val message: String? = null,
+    val message: UiText? = null,
 ) {
     val danmakuEnabled: Boolean get() = danmakuPrefs.enabled
 
@@ -91,12 +93,12 @@ data class PlayerUiState(
     val prevEpisodeId: Long? get() = playlist?.getOrNull(currentIndex - 1)?.mediaFileId
 
     /** 「第 7 集 / 共 12 集」；没有列表或集数解析不出来时为 null。 */
-    val episodeLabel: String?
+    val episodeLabel: UiText?
         get() {
             val list = playlist ?: return null
             val number = list.getOrNull(currentIndex)?.episodeNumber ?: return null
             if (number.isBlank()) return null
-            return "第 $number 集 / 共 ${list.size} 集"
+            return UiText.res(R.string.player_episode_label, number, list.size)
         }
 }
 
@@ -151,7 +153,9 @@ class PlayerViewModel @Inject constructor(
             val target = mediaFileId
             val entity = mediaRepository.findById(target)
             if (entity == null) {
-                _state.update { it.copy(ready = false, message = "找不到该媒体记录") }
+                _state.update {
+                    it.copy(ready = false, message = UiText.res(R.string.player_error_media_not_found))
+                }
                 return@launch
             }
 
@@ -172,7 +176,11 @@ class PlayerViewModel @Inject constructor(
                     retryable = false,
                     matching = entity.episodeId == null,
                     ambiguous = false,
-                    danmakuStatus = if (entity.episodeId == null) "正在识别弹幕库…" else "正在加载弹幕…",
+                    danmakuStatus = if (entity.episodeId == null) {
+                        UiText.res(R.string.player_status_identifying)
+                    } else {
+                        UiText.res(R.string.player_status_loading)
+                    },
                 )
             }
 
@@ -217,7 +225,7 @@ class PlayerViewModel @Inject constructor(
                 it.copy(
                     matching = false,
                     retryable = true,
-                    danmakuStatus = "尚未配置弹弹play 凭据，本次按无弹幕播放",
+                    danmakuStatus = UiText.res(R.string.player_status_credential_missing),
                 )
             }
             return
@@ -252,7 +260,7 @@ class PlayerViewModel @Inject constructor(
                         matching = false,
                         retryable = true,
                         ambiguous = false,
-                        danmakuStatus = "未找到匹配的弹幕库 · 可在媒体库手动匹配",
+                        danmakuStatus = UiText.res(R.string.player_status_no_match),
                     )
                 }
             } else {
@@ -261,7 +269,7 @@ class PlayerViewModel @Inject constructor(
                         matching = false,
                         retryable = false,
                         ambiguous = true,
-                        danmakuStatus = "无弹幕",
+                        danmakuStatus = UiText.res(R.string.player_status_none),
                     )
                 }
             }
@@ -271,7 +279,12 @@ class PlayerViewModel @Inject constructor(
         val episodeId = pick.episodeId
         if (episodeId <= 0L) {
             updateIfCurrent(target) {
-                it.copy(matching = false, retryable = true, ambiguous = false, danmakuStatus = "匹配结果异常，无弹幕播放")
+                it.copy(
+                    matching = false,
+                    retryable = true,
+                    ambiguous = false,
+                    danmakuStatus = UiText.res(R.string.player_status_match_invalid),
+                )
             }
             return
         }
@@ -284,7 +297,7 @@ class PlayerViewModel @Inject constructor(
                 matching = false,
                 ambiguous = false,
                 retryable = false,
-                danmakuStatus = "正在加载弹幕…",
+                danmakuStatus = UiText.res(R.string.player_status_loading),
             )
         }
         loadTimeline(episodeId)
@@ -340,7 +353,7 @@ class PlayerViewModel @Inject constructor(
                 retryable = false,
                 matching = false,
                 ambiguous = false,
-                danmakuStatus = "正在准备…",
+                danmakuStatus = UiText.res(R.string.player_status_preparing),
                 message = null,
             )
         }
@@ -379,7 +392,7 @@ class PlayerViewModel @Inject constructor(
                 matching = true,
                 retryable = false,
                 ambiguous = false,
-                danmakuStatus = "正在识别弹幕库…",
+                danmakuStatus = UiText.res(R.string.player_status_identifying),
             )
         }
         viewModelScope.launch {
@@ -410,7 +423,7 @@ class PlayerViewModel @Inject constructor(
                         timeline = DanmakuTimeline.EMPTY,
                         danmakuCount = 0,
                         blockedCount = 0,
-                        danmakuStatus = "无弹幕播放",
+                        danmakuStatus = UiText.res(R.string.player_status_load_failed),
                         retryable = true,
                         message = describe(result),
                     )
@@ -430,13 +443,13 @@ class PlayerViewModel @Inject constructor(
         _state.update(transform)
     }
 
-    private fun describeLoad(count: Int, blocked: Int, fromCache: Boolean): String = when {
-        count == 0 -> "该剧集暂无弹幕"
-        else -> buildString {
-            append("弹幕 $count 条")
-            if (blocked > 0) append("（已屏蔽 $blocked 条）")
-            if (fromCache) append(" · 本地缓存")
-        }
+    private fun describeLoad(count: Int, blocked: Int, fromCache: Boolean): UiText = when {
+        count == 0 -> UiText.res(R.string.player_status_episode_empty)
+        blocked > 0 && fromCache ->
+            UiText.res(R.string.player_status_danmaku_count_blocked_cache, count, blocked)
+        blocked > 0 -> UiText.res(R.string.player_status_danmaku_count_blocked, count, blocked)
+        fromCache -> UiText.res(R.string.player_status_danmaku_count_cache, count)
+        else -> UiText.res(R.string.player_status_danmaku_count, count)
     }
 
     // ── 弹幕样式（P2）────────────────────────────────────────────
@@ -623,10 +636,10 @@ class PlayerViewModel @Inject constructor(
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
-    private fun describe(failure: ApiResult.Failure): String = when {
-        failure.isCredentialMissing -> "尚未配置弹弹play 凭据，本次按无弹幕播放"
-        failure.isAuthFailure -> "AppId 或 AppSecret 有误，请前往设置检查"
-        else -> "拉取弹幕失败：${failure.message}，已按无弹幕播放"
+    private fun describe(failure: ApiResult.Failure): UiText = when {
+        failure.isCredentialMissing -> UiText.res(R.string.player_status_credential_missing)
+        failure.isAuthFailure -> UiText.res(R.string.player_error_auth_failed)
+        else -> UiText.res(R.string.player_error_load_failed, failure.message)
     }
 
     private companion object {

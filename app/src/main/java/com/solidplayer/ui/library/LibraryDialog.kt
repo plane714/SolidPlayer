@@ -2,6 +2,7 @@ package com.solidplayer.ui.library
 
 import com.solidplayer.core.data.network.dto.MatchResultV2
 import com.solidplayer.core.data.network.dto.SearchEpisodesAnime
+import com.solidplayer.ui.common.UiText
 
 /**
  * 媒体库页上的弹窗状态。
@@ -37,7 +38,7 @@ sealed interface LibraryDialog {
         val animes: List<SearchEpisodesAnime> = emptyList(),
         /** 展开的作品；一次只展开一个，避免长列表把弹窗撑爆 */
         val expandedAnimeId: Long? = null,
-        val error: String? = null,
+        val error: UiText? = null,
     ) : LibraryDialog
 
     /**

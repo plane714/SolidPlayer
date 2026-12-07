@@ -2,12 +2,14 @@ package com.solidplayer.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.solidplayer.R
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
 import com.solidplayer.core.data.db.VideoFolderSummary
 import com.solidplayer.core.data.repository.LibraryIdentifyCoordinator
 import com.solidplayer.core.data.repository.PinnedFolderCodec
 import com.solidplayer.core.data.repository.PinnedFolderStore
 import com.solidplayer.core.data.repository.VideoLibraryRepository
+import com.solidplayer.ui.common.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,7 +38,7 @@ data class FolderListUiState(
     val degraded: Boolean = false,
     val credentialsConfigured: Boolean = false,
     val identify: LibraryIdentifyCoordinator.Progress = LibraryIdentifyCoordinator.Progress(),
-    val message: String? = null,
+    val message: UiText? = null,
 ) {
     val busy: Boolean get() = scanning || identify.running
 
@@ -82,7 +84,12 @@ class FolderListViewModel @Inject constructor(
         }
         viewModelScope.launch {
             coordinator.progress.collect { progress ->
-                _state.update { it.copy(identify = progress, message = progress.message ?: it.message) }
+                _state.update {
+                    it.copy(
+                        identify = progress,
+                        message = progress.message?.let { text -> UiText.Raw(text) } ?: it.message,
+                    )
+                }
                 if (progress.message != null) coordinator.consumeMessage()
             }
         }
@@ -107,12 +114,20 @@ class FolderListViewModel @Inject constructor(
         viewModelScope.launch {
             val text = runCatching { repository.refresh() }.fold(
                 onSuccess = { summary ->
-                    buildString {
-                        append("扫描完成：${summary.folders} 个文件夹，${summary.videos} 个视频")
-                        if (summary.removed > 0) append("，清理 ${summary.removed} 条失效记录")
+                    if (summary.removed > 0) {
+                        UiText.res(
+                            R.string.library_scan_done_with_removed,
+                            summary.folders,
+                            summary.videos,
+                            summary.removed,
+                        )
+                    } else {
+                        UiText.res(R.string.library_scan_done, summary.folders, summary.videos)
                     }
                 },
-                onFailure = { "扫描失败：${it.message ?: it.javaClass.simpleName}" },
+                onFailure = {
+                    UiText.res(R.string.library_scan_failed, it.message ?: it.javaClass.simpleName)
+                },
             )
             _state.update {
                 it.copy(
@@ -189,7 +204,7 @@ class FolderListViewModel @Inject constructor(
 
     private fun requireCredentials(): Boolean {
         if (_state.value.credentialsConfigured) return true
-        _state.update { it.copy(message = "尚未配置弹弹play 凭据，请先前往设置填写 AppId / AppSecret") }
+        _state.update { it.copy(message = UiText.res(R.string.common_credentials_missing)) }
         return false
     }
 }

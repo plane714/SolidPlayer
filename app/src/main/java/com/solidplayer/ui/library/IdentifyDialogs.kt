@@ -22,8 +22,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.solidplayer.R
 import com.solidplayer.core.data.network.dto.MatchResultV2
 
 /**
@@ -43,22 +46,22 @@ internal fun IdentifyDialog(
 ) {
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("识别文件") },
+        title = { Text(stringResource(R.string.identify_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "本地文件：${dialog.fileName}",
+                    text = stringResource(R.string.common_local_file, dialog.fileName),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
-                    text = "自动识别会读取文件前 16MB 计算哈希；也可以直接改下面的文件名后按名字匹配。",
+                    text = stringResource(R.string.identify_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = dialog.manualName,
                     onValueChange = onManualNameChange,
-                    label = { Text("文件名（可手动修改）") },
+                    label = { Text(stringResource(R.string.identify_filename_label)) },
                     singleLine = true,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -74,29 +77,34 @@ internal fun IdentifyDialog(
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("按此名字匹配", maxLines = 1)
+                        Text(stringResource(R.string.identify_match_by_name), maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = onOpenSearch,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("手动搜索…", maxLines = 1)
+                        Text(stringResource(R.string.identify_open_search), maxLines = 1)
                     }
                 }
                 if (busy) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(text = "  正在识别…", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = stringResource(R.string.identify_in_progress),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = onAutoMatch, enabled = !busy) { Text("自动识别") }
+            Button(onClick = onAutoMatch, enabled = !busy) {
+                Text(stringResource(R.string.identify_auto_match))
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.common_cancel)) }
         },
     )
 }
@@ -109,11 +117,15 @@ internal fun CandidatesDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择匹配的剧集") },
+        title = { Text(stringResource(R.string.identify_candidates_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "共 ${dialog.candidates.size} 个候选，默认第一条最可能。",
+                    text = pluralStringResource(
+                        R.plurals.identify_candidates_summary,
+                        dialog.candidates.size,
+                        dialog.candidates.size,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -123,14 +135,19 @@ internal fun CandidatesDialog(
                         ListItem(
                             headlineContent = {
                                 Text(
-                                    text = candidate.animeTitle.orEmpty().ifBlank { "未知作品" },
+                                    text = candidate.animeTitle?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.common_unknown_work),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             },
                             supportingContent = {
                                 Text(
-                                    text = "${candidate.episodeTitle.orEmpty()} · episodeId=${candidate.episodeId}",
+                                    text = stringResource(
+                                        R.string.identify_candidate_detail,
+                                        candidate.episodeTitle.orEmpty(),
+                                        stringResource(R.string.common_episode_id, candidate.episodeId),
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             },
@@ -140,7 +157,7 @@ internal fun CandidatesDialog(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     ) {
-                                        Text("推荐")
+                                        Text(stringResource(R.string.identify_candidate_recommended))
                                     }
                                 }
                             } else {
@@ -154,7 +171,7 @@ internal fun CandidatesDialog(
         },
         // M3 的 AlertDialog 要求必须有 confirmButton（只有一个动作时也放它）
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         },
     )
 }

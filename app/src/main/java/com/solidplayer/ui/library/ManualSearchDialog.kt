@@ -28,9 +28,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.solidplayer.R
 import com.solidplayer.core.data.network.dto.SearchEpisodeDetails
 import com.solidplayer.core.data.network.dto.SearchEpisodesAnime
 
@@ -51,11 +54,11 @@ internal fun ManualSearchDialog(
 ) {
     AlertDialog(
         onDismissRequest = { if (!dialog.searching) onDismiss() },
-        title = { Text("手动搜索剧集") },
+        title = { Text(stringResource(R.string.search_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "本地文件：${dialog.fileName}",
+                    text = stringResource(R.string.common_local_file, dialog.fileName),
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -65,7 +68,7 @@ internal fun ManualSearchDialog(
                     OutlinedTextField(
                         value = dialog.keyword,
                         onValueChange = onKeywordChange,
-                        label = { Text("作品名") },
+                        label = { Text(stringResource(R.string.search_keyword_label)) },
                         singleLine = true,
                         enabled = !dialog.searching,
                         // 软键盘的「搜索」键直接触发搜索，不必再伸手去点按钮
@@ -74,19 +77,24 @@ internal fun ManualSearchDialog(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.size(8.dp))
-                    Button(onClick = onSearch, enabled = !dialog.searching) { Text("搜索") }
+                    Button(onClick = onSearch, enabled = !dialog.searching) {
+                        Text(stringResource(R.string.common_search))
+                    }
                 }
 
                 if (dialog.searching) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(text = "  正在搜索…", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = stringResource(R.string.search_in_progress),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
 
                 dialog.error?.let {
                     Text(
-                        text = it,
+                        text = it.asString(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -114,7 +122,7 @@ internal fun ManualSearchDialog(
         },
         // M3 的 AlertDialog 要求必须有 confirmButton（只有一个动作时也放它）
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
         },
     )
 }
@@ -130,7 +138,8 @@ private fun AnimeResultRow(
         ListItem(
             headlineContent = {
                 Text(
-                    text = anime.animeTitle.orEmpty().ifBlank { "未知作品" },
+                    text = anime.animeTitle?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.common_unknown_work),
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2,
                 )
@@ -139,7 +148,11 @@ private fun AnimeResultRow(
                 Text(
                     text = listOfNotNull(
                         anime.typeDescription?.takeIf { it.isNotBlank() },
-                        "${anime.episodes.size} 集",
+                        pluralStringResource(
+                            R.plurals.search_episode_count,
+                            anime.episodes.size,
+                            anime.episodes.size,
+                        ),
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -147,7 +160,9 @@ private fun AnimeResultRow(
             trailingContent = {
                 Icon(
                     imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = stringResource(
+                        if (expanded) R.string.search_cd_collapse else R.string.search_cd_expand,
+                    ),
                 )
             },
             modifier = Modifier.clickable(onClick = onToggle),
@@ -158,7 +173,8 @@ private fun AnimeResultRow(
                 ListItem(
                     headlineContent = {
                         Text(
-                            text = episode.episodeTitle.orEmpty().ifBlank { "episodeId=${episode.episodeId}" },
+                            text = episode.episodeTitle?.takeIf { it.isNotBlank() }
+                                ?: stringResource(R.string.common_episode_id, episode.episodeId),
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

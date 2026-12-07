@@ -18,9 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -29,13 +32,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,10 +51,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solidplayer.R
 import com.solidplayer.core.data.db.MediaFileEntity
 import com.solidplayer.core.data.db.isNew
 import com.solidplayer.core.data.repository.VideoLibraryRepository
@@ -81,8 +92,10 @@ fun FolderDetailScreen(
     val newSince = remember { System.currentTimeMillis() - VideoLibraryRepository.NEW_WINDOW_MS }
 
     // 一次性提示：**先消费、再显示**（理由见 FolderListScreen 里的同款说明）。
+    // `UiText.asString()` 是 @Composable，不能在副作用里调 —— 先在组合体里取好 `String`。
+    val messageText = state.message?.asString()
     LaunchedEffect(state.message) {
-        val message = state.message ?: return@LaunchedEffect
+        val message = messageText ?: return@LaunchedEffect
         viewModel.consumeMessage()
         snackbarHostState.showSnackbar(message)
     }
@@ -91,24 +104,40 @@ fun FolderDetailScreen(
     val openIdentify: (Long) -> Unit = remember { { viewModel.openIdentify(it) } }
     val askDelete: (Long) -> Unit = remember { { viewModel.askDeleteOriginal(it) } }
 
+    // `semantics { }` 里不是 Composable 作用域，描述文字要先在组合体里取好
+    val cancelIdentifyLabel = stringResource(R.string.library_menu_cancel_identify)
+
+    // 顶栏随列表滚动折叠：停在顶部时展开（目录名有更大的地方放），往下滚收成普通高度。
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            MediumTopAppBar(
                 title = {
                     Text(
-                        text = state.folderName.ifBlank { "文件夹" },
+                        text = state.folderName.ifBlank { stringResource(R.string.folder_name_fallback) },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_cd_back),
+                        )
                     }
                 },
                 actions = {
                     if (state.identify.running) {
-                        IconButton(onClick = viewModel::cancelIdentify) {
+                        // 识别中这个按钮是「取消识别」，只有一个转圈 —— 必须自己给无障碍描述
+                        IconButton(
+                            onClick = viewModel::cancelIdentify,
+                            modifier = Modifier.semantics {
+                                contentDescription = cancelIdentifyLabel
+                            },
+                        ) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
                     } else {
@@ -116,10 +145,14 @@ fun FolderDetailScreen(
                             onClick = viewModel::identifyFolder,
                             enabled = state.pendingCount > 0,
                         ) {
-                            Icon(Icons.Filled.Search, contentDescription = "识别本目录")
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.folder_cd_identify),
+                            )
                         }
                     }
                 },
+                scrollBehavior = scrollBehavior,
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -152,15 +185,43 @@ fun FolderDetailScreen(
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     if (state.videos.isEmpty()) {
                         item(contentType = CONTENT_EMPTY) {
-                            Box(
-                                modifier = Modifier.fillParentMaxSize(),
-                                contentAlignment = Alignment.Center,
+                            // 空态：图标 + 一句话 + 「重新扫描」。之前只有一行居中的字，没有可按的动作。
+                            Column(
+                                modifier = Modifier
+                                    .fillParentMaxSize()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
                             ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VideoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(56.dp),
+                                )
+                                Spacer(modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "这个文件夹里没有视频了，下拉可以重新扫描本机",
+                                    text = stringResource(R.string.folder_empty_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = stringResource(R.string.folder_empty_subtitle),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                 )
+                                Spacer(modifier = Modifier.size(24.dp))
+                                Button(onClick = viewModel::refresh) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Text(stringResource(R.string.folder_empty_rescan))
+                                }
                             }
                         }
                     } else {
@@ -231,19 +292,19 @@ private fun DeleteOriginalDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("删除原文件？") },
+        title = { Text(stringResource(R.string.folder_delete_title)) },
         text = {
             Text(
-                "将删除本地视频文件「${dialog.fileName}」，并从设备中永久移除，无法恢复。",
+                stringResource(R.string.folder_delete_message, dialog.fileName),
             )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("删除", color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.folder_delete_confirm), color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         },
     )
 }
@@ -267,13 +328,19 @@ private fun VideoCountBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (pending > 0) "$total 个视频 · $pending 个待识别" else "$total 个视频 · 全部已识别",
+            text = if (pending > 0) {
+                pluralStringResource(R.plurals.folder_count_pending, total, total, pending)
+            } else {
+                pluralStringResource(R.plurals.folder_count_all_identified, total, total)
+            },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
         if (pending > 0) {
-            TextButton(onClick = onIdentify, enabled = enabled) { Text("识别本目录") }
+            TextButton(onClick = onIdentify, enabled = enabled) {
+                Text(stringResource(R.string.folder_action_identify))
+            }
         }
     }
 }
@@ -321,7 +388,7 @@ private fun VideoRow(
                         .align(Alignment.TopStart)
                         .padding(4.dp),
                 ) {
-                    Text("NEW")
+                    Text(stringResource(R.string.folder_row_new_badge))
                 }
             }
 
@@ -377,18 +444,23 @@ private fun VideoRow(
 
         Box {
             IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
+                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_cd_more_actions))
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
-                    text = { Text("识别 / 手动匹配") },
+                    text = { Text(stringResource(R.string.folder_menu_identify)) },
                     onClick = {
                         menuOpen = false
                         onIdentify(video.id)
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("删除原文件", color = MaterialTheme.colorScheme.error) },
+                    text = {
+                        Text(
+                            stringResource(R.string.folder_menu_delete_original),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    },
                     onClick = {
                         menuOpen = false
                         onDeleteFile(video.id)

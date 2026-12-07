@@ -42,12 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.solidplayer.R
 
 /**
  * 媒体库需要的存储权限判定。
@@ -187,7 +189,11 @@ private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
         Spacer(modifier = Modifier.size(24.dp))
 
         Text(
-            text = if (allFilesAccess) "所有文件访问权限" else "存储访问权限",
+            text = if (allFilesAccess) {
+                stringResource(R.string.permission_title_all_files)
+            } else {
+                stringResource(R.string.permission_title_storage)
+            },
             style = MaterialTheme.typography.headlineSmall,
         )
 
@@ -195,10 +201,9 @@ private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
 
         Text(
             text = if (allFilesAccess) {
-                "同意此授权意味着您允许该应用访问、读取、修改、删除此设备或任何已连接存储设备上" +
-                    "公共存储空间的所有文件。"
+                stringResource(R.string.permission_desc_all_files)
             } else {
-                "授予读取本地视频后，应用才能扫描出手机里含视频的文件夹。"
+                stringResource(R.string.permission_desc_storage)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -211,15 +216,15 @@ private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
                 icon = Icons.Filled.Check,
                 tint = MaterialTheme.colorScheme.primary,
                 text = if (allFilesAccess) {
-                    "只用它来发现本机视频并读取弹幕与字幕文件"
+                    stringResource(R.string.permission_point_all_files_usage)
                 } else {
-                    "只用它来发现本机视频"
+                    stringResource(R.string.permission_point_storage_usage)
                 },
             )
             PermissionPoint(
                 icon = Icons.Filled.Close,
                 tint = MaterialTheme.colorScheme.error,
-                text = "不会上传或修改您的任何文件",
+                text = stringResource(R.string.permission_point_no_upload),
             )
         }
 
@@ -229,13 +234,19 @@ private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
             onClick = onGrant,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (allFilesAccess) "前往系统设置开启" else "立即授权")
+            Text(
+                if (allFilesAccess) {
+                    stringResource(R.string.permission_action_open_settings)
+                } else {
+                    stringResource(R.string.permission_action_grant)
+                },
+            )
         }
 
         Spacer(modifier = Modifier.size(8.dp))
 
         Text(
-            text = "授权后返回本页即可自动刷新",
+            text = stringResource(R.string.permission_footer_auto_refresh),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),

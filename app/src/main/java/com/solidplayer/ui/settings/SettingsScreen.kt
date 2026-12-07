@@ -1,6 +1,14 @@
 package com.solidplayer.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,7 +60,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,13 +72,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solidplayer.R
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferences
 import com.solidplayer.core.data.preference.SubtitleLanguage
@@ -83,6 +96,9 @@ import com.solidplayer.ui.theme.supportsDynamicColor
 import kotlin.math.roundToInt
 
 private const val APPLY_URL = "https://www.dandanplay.com/open.html"
+
+/** 设置二级页切换的时长（M3 shared axis 的推荐值）。 */
+private const val SETTINGS_TRANSITION_MS = 300
 
 /**
  * 设置页内的「二级页面」。
@@ -121,28 +137,40 @@ fun SettingsScreen(
         page = SettingsPage.ROOT
     }
 
+    // asString() 是 @Composable，先在组合里取好 String，副作用里直接用
+    val hintText = state.hint?.asString()
     LaunchedEffect(state.hint) {
-        state.hint?.let {
-            snackbarHostState.showSnackbar(it)
+        if (hintText != null) {
+            snackbarHostState.showSnackbar(hintText)
             viewModel.consumeHint()
         }
     }
 
+    // 顶栏随内容滚动折叠；一级菜单与二级页共用一个顶栏，标题随页面切换淡入淡出
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            MediumTopAppBar(
                 title = {
-                    Text(
-                        when (page) {
-                            SettingsPage.ROOT -> "设置"
-                            SettingsPage.APPEARANCE -> "外观"
-                            SettingsPage.SUBTITLE -> "字幕"
-                            SettingsPage.DANMAKU -> "弹幕"
-                            SettingsPage.CREDENTIALS -> "弹弹play 凭据"
-                            SettingsPage.CACHE -> "弹幕缓存"
-                            SettingsPage.THUMBNAIL_CACHE -> "缩略图缓存"
-                        },
-                    )
+                    AnimatedContent(
+                        targetState = page,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    ) { target ->
+                        Text(
+                            when (target) {
+                                SettingsPage.ROOT -> stringResource(R.string.common_settings)
+                                SettingsPage.APPEARANCE -> stringResource(R.string.settings_appearance_title)
+                                SettingsPage.SUBTITLE -> stringResource(R.string.subtitle_title)
+                                SettingsPage.DANMAKU -> stringResource(R.string.danmaku_title)
+                                SettingsPage.CREDENTIALS -> stringResource(R.string.settings_credentials_title)
+                                SettingsPage.CACHE -> stringResource(R.string.settings_danmaku_cache_title)
+                                SettingsPage.THUMBNAIL_CACHE ->
+                                    stringResource(R.string.settings_thumbnail_cache_title)
+                            },
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(
@@ -150,85 +178,108 @@ fun SettingsScreen(
                             if (page == SettingsPage.ROOT) onBack() else page = SettingsPage.ROOT
                         },
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_cd_back),
+                        )
                     }
                 },
+                scrollBehavior = scrollBehavior,
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        Column(
+        // 二级页切换：M3 的 shared axis X —— 前进时新页从右、返回时从左，各带 1/4 屏位移 + 淡入淡出。
+        // 每个页面各自持有滚动状态（rememberScrollState 跟着 targetState 走），
+        // 否则从长页面滚到一半切到短页面时会停在半空。
+        AnimatedContent(
+            targetState = page,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            when (page) {
-                SettingsPage.ROOT -> SettingsRoot(
-                    state = state,
-                    onOpenAppearance = { page = SettingsPage.APPEARANCE },
-                    onOpenSubtitle = { page = SettingsPage.SUBTITLE },
-                    onOpenDanmaku = { page = SettingsPage.DANMAKU },
-                    onOpenCredentials = { page = SettingsPage.CREDENTIALS },
-                    onOpenCache = { page = SettingsPage.CACHE },
-                    onOpenThumbnailCache = { page = SettingsPage.THUMBNAIL_CACHE },
-                )
+                .padding(padding),
+            transitionSpec = {
+                val sign = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                (slideInHorizontally(tween(SETTINGS_TRANSITION_MS)) { it / 4 * sign } +
+                    fadeIn(tween(SETTINGS_TRANSITION_MS)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(SETTINGS_TRANSITION_MS)) { -it / 4 * sign } +
+                            fadeOut(tween(SETTINGS_TRANSITION_MS)),
+                    )
+                    .using(SizeTransform(clip = false))
+            },
+        ) { target ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                when (target) {
+                    SettingsPage.ROOT -> SettingsRoot(
+                        state = state,
+                        onOpenAppearance = { page = SettingsPage.APPEARANCE },
+                        onOpenSubtitle = { page = SettingsPage.SUBTITLE },
+                        onOpenDanmaku = { page = SettingsPage.DANMAKU },
+                        onOpenCredentials = { page = SettingsPage.CREDENTIALS },
+                        onOpenCache = { page = SettingsPage.CACHE },
+                        onOpenThumbnailCache = { page = SettingsPage.THUMBNAIL_CACHE },
+                    )
 
-                SettingsPage.APPEARANCE -> AppearanceSettingsSection(
-                    themePrefs = state.themePrefs,
-                    onModeChange = viewModel::setThemeMode,
-                    onDynamicColorChange = viewModel::setDynamicColor,
-                )
+                    SettingsPage.APPEARANCE -> AppearanceSettingsSection(
+                        themePrefs = state.themePrefs,
+                        onModeChange = viewModel::setThemeMode,
+                        onDynamicColorChange = viewModel::setDynamicColor,
+                    )
 
-                SettingsPage.SUBTITLE -> SubtitleSettingsSection(
-                    subtitlePrefs = state.subtitlePrefs,
-                    onDefaultLanguageChange = viewModel::setDefaultLanguage,
-                    onTextSizeChange = viewModel::setSubtitleTextSizeSp,
-                    onOutlineChange = viewModel::setSubtitleOutlineEnabled,
-                    onCommitStyle = viewModel::persistSubtitleStyle,
-                    onReset = viewModel::resetSubtitleStyle,
-                )
+                    SettingsPage.SUBTITLE -> SubtitleSettingsSection(
+                        subtitlePrefs = state.subtitlePrefs,
+                        onDefaultLanguageChange = viewModel::setDefaultLanguage,
+                        onTextSizeChange = viewModel::setSubtitleTextSizeSp,
+                        onOutlineChange = viewModel::setSubtitleOutlineEnabled,
+                        onCommitStyle = viewModel::persistSubtitleStyle,
+                        onReset = viewModel::resetSubtitleStyle,
+                    )
 
-                SettingsPage.DANMAKU -> DanmakuSettingsSection(
-                    prefs = state.danmakuPrefs,
-                    onToggle = viewModel::setDanmakuEnabled,
-                    onAlphaChange = viewModel::setAlphaPercent,
-                    onTextScaleChange = viewModel::setTextScalePercent,
-                    onScrollSecondsChange = viewModel::setScrollSeconds,
-                    onStrokeWidthChange = viewModel::setStrokeWidthDp,
-                    onDisplayAreaChange = viewModel::setDisplayAreaPercent,
-                    onCommitStyle = viewModel::persistDanmakuStyle,
-                    onApplyBlockRules = viewModel::applyBlockRules,
-                    onReset = viewModel::resetDanmakuStyle,
-                )
+                    SettingsPage.DANMAKU -> DanmakuSettingsSection(
+                        prefs = state.danmakuPrefs,
+                        onToggle = viewModel::setDanmakuEnabled,
+                        onAlphaChange = viewModel::setAlphaPercent,
+                        onTextScaleChange = viewModel::setTextScalePercent,
+                        onScrollSecondsChange = viewModel::setScrollSeconds,
+                        onStrokeWidthChange = viewModel::setStrokeWidthDp,
+                        onDisplayAreaChange = viewModel::setDisplayAreaPercent,
+                        onCommitStyle = viewModel::persistDanmakuStyle,
+                        onApplyBlockRules = viewModel::applyBlockRules,
+                        onReset = viewModel::resetDanmakuStyle,
+                    )
 
-                SettingsPage.CREDENTIALS -> CredentialsSection(
-                    state = state,
-                    applyUrl = APPLY_URL,
-                    onApply = { uriHandler.openUri(APPLY_URL) },
-                    onAppIdChange = viewModel::onAppIdChange,
-                    onAppSecretChange = viewModel::onAppSecretChange,
-                    onToggleSecretVisible = viewModel::toggleSecretVisible,
-                    onTestConnection = viewModel::testConnection,
-                    onSave = viewModel::save,
-                    onAskClear = viewModel::askClear,
-                )
+                    SettingsPage.CREDENTIALS -> CredentialsSection(
+                        state = state,
+                        applyUrl = APPLY_URL,
+                        onApply = { uriHandler.openUri(APPLY_URL) },
+                        onAppIdChange = viewModel::onAppIdChange,
+                        onAppSecretChange = viewModel::onAppSecretChange,
+                        onToggleSecretVisible = viewModel::toggleSecretVisible,
+                        onTestConnection = viewModel::testConnection,
+                        onSave = viewModel::save,
+                        onAskClear = viewModel::askClear,
+                    )
 
-                SettingsPage.CACHE -> CacheSection(
-                    stats = state.cacheStats,
-                    clearing = state.clearingCache,
-                    onRefresh = viewModel::refreshCacheStats,
-                    onClear = viewModel::askClearCache,
-                )
+                    SettingsPage.CACHE -> CacheSection(
+                        stats = state.cacheStats,
+                        clearing = state.clearingCache,
+                        onRefresh = viewModel::refreshCacheStats,
+                        onClear = viewModel::askClearCache,
+                    )
 
-                SettingsPage.THUMBNAIL_CACHE -> ThumbnailCacheSection(
-                    stats = state.thumbnailStats,
-                    clearing = state.clearingThumbnailCache,
-                    onRefresh = viewModel::refreshThumbnailStats,
-                    onClear = viewModel::askClearThumbnailCache,
-                )
+                    SettingsPage.THUMBNAIL_CACHE -> ThumbnailCacheSection(
+                        stats = state.thumbnailStats,
+                        clearing = state.clearingThumbnailCache,
+                        onRefresh = viewModel::refreshThumbnailStats,
+                        onClear = viewModel::askClearThumbnailCache,
+                    )
+                }
             }
         }
     }
@@ -236,13 +287,17 @@ fun SettingsScreen(
     if (state.confirmClear) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClear,
-            title = { Text("清除凭据？") },
-            text = { Text("清除后将无法识别文件与拉取弹幕，本地扫描与本地播放不受影响。") },
+            title = { Text(stringResource(R.string.settings_credentials_clear_title)) },
+            text = { Text(stringResource(R.string.settings_credentials_clear_message)) },
             confirmButton = {
-                TextButton(onClick = viewModel::clear) { Text("确认清除") }
+                TextButton(onClick = viewModel::clear) {
+                    Text(stringResource(R.string.settings_confirm_clear))
+                }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissClear) { Text("取消") }
+                TextButton(onClick = viewModel::dismissClear) {
+                    Text(stringResource(R.string.common_cancel))
+                }
             },
         )
     }
@@ -250,19 +305,26 @@ fun SettingsScreen(
     if (state.confirmClearCache) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearCache,
-            title = { Text("清理弹幕缓存？") },
+            title = { Text(stringResource(R.string.settings_danmaku_cache_clear_title)) },
             text = {
                 Text(
-                    "将删除 ${state.cacheStats.episodes} 个剧集的本地弹幕（约 " +
-                        "${formatBytes(state.cacheStats.bytes)}）。" +
-                        "清理后再次播放这些剧集需要重新联网拉取，离线时将没有弹幕。",
+                    pluralStringResource(
+                        R.plurals.settings_danmaku_cache_clear_message,
+                        state.cacheStats.episodes,
+                        state.cacheStats.episodes,
+                        formatBytes(state.cacheStats.bytes),
+                    ),
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::clearCache) { Text("确认清理") }
+                TextButton(onClick = viewModel::clearCache) {
+                    Text(stringResource(R.string.settings_danmaku_cache_clear_confirm))
+                }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissClearCache) { Text("取消") }
+                TextButton(onClick = viewModel::dismissClearCache) {
+                    Text(stringResource(R.string.common_cancel))
+                }
             },
         )
     }
@@ -270,19 +332,26 @@ fun SettingsScreen(
     if (state.confirmClearThumbnailCache) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearThumbnailCache,
-            title = { Text("清除缩略图缓存？") },
+            title = { Text(stringResource(R.string.settings_thumbnail_cache_clear_title)) },
             text = {
                 Text(
-                    "将删除 ${state.thumbnailStats.entries} 张缩略图（约 " +
-                        "${formatBytes(state.thumbnailStats.bytes)}）。" +
-                        "清除后再次浏览文件列表会重新生成缩略图，不影响视频文件本身。",
+                    pluralStringResource(
+                        R.plurals.settings_thumbnail_cache_clear_message,
+                        state.thumbnailStats.entries,
+                        state.thumbnailStats.entries,
+                        formatBytes(state.thumbnailStats.bytes),
+                    ),
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::clearThumbnailCache) { Text("确认清除") }
+                TextButton(onClick = viewModel::clearThumbnailCache) {
+                    Text(stringResource(R.string.settings_confirm_clear))
+                }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissClearThumbnailCache) { Text("取消") }
+                TextButton(onClick = viewModel::dismissClearThumbnailCache) {
+                    Text(stringResource(R.string.common_cancel))
+                }
             },
         )
     }
@@ -300,58 +369,78 @@ private fun SettingsRoot(
     onOpenCache: () -> Unit,
     onOpenThumbnailCache: () -> Unit,
 ) {
-    SettingsGroup(title = "播放与外观") {
+    SettingsGroup(title = stringResource(R.string.settings_group_playback_appearance)) {
         SettingsMenuItem(
             icon = Icons.Filled.Palette,
-            title = "外观",
+            title = stringResource(R.string.settings_appearance_title),
             subtitle = appearanceSummary(state.themePrefs),
             onClick = onOpenAppearance,
         )
         SettingsDivider()
         SettingsMenuItem(
             icon = Icons.Filled.Subtitles,
-            title = "字幕",
-            subtitle = "默认字幕语言：${state.subtitlePrefs.defaultLanguage.displayName}",
+            title = stringResource(R.string.subtitle_title),
+            subtitle = stringResource(
+                R.string.settings_subtitle_default_language_summary,
+                state.subtitlePrefs.defaultLanguage.displayName,
+            ),
             onClick = onOpenSubtitle,
         )
         SettingsDivider()
         SettingsMenuItem(
             icon = Icons.AutoMirrored.Filled.Comment,
-            title = "弹幕",
+            title = stringResource(R.string.danmaku_title),
             subtitle = if (state.danmakuPrefs.enabled) {
-                "已开启 · 透明度 ${state.danmakuPrefs.alphaPercent}%"
+                stringResource(
+                    R.string.settings_danmaku_summary_on,
+                    state.danmakuPrefs.alphaPercent,
+                )
             } else {
-                "已关闭"
+                stringResource(R.string.settings_danmaku_summary_off)
             },
             onClick = onOpenDanmaku,
         )
     }
-    SettingsGroup(title = "凭据与缓存") {
+    SettingsGroup(title = stringResource(R.string.settings_group_credentials_cache)) {
         SettingsMenuItem(
             icon = Icons.Filled.Key,
-            title = "弹弹play 凭据",
-            subtitle = if (state.configured) "已配置" else "未配置（无法识别 / 拉取弹幕）",
+            title = stringResource(R.string.settings_credentials_title),
+            subtitle = if (state.configured) {
+                stringResource(R.string.settings_credentials_configured)
+            } else {
+                stringResource(R.string.settings_credentials_not_configured)
+            },
             onClick = onOpenCredentials,
         )
         SettingsDivider()
         SettingsMenuItem(
             icon = Icons.Filled.CloudDownload,
-            title = "弹幕缓存",
+            title = stringResource(R.string.settings_danmaku_cache_title),
             subtitle = if (state.cacheStats.isEmpty) {
-                "暂无缓存"
+                stringResource(R.string.settings_cache_empty)
             } else {
-                "${state.cacheStats.episodes} 个剧集 · ${formatBytes(state.cacheStats.bytes)}"
+                pluralStringResource(
+                    R.plurals.settings_danmaku_cache_summary,
+                    state.cacheStats.episodes,
+                    state.cacheStats.episodes,
+                    formatBytes(state.cacheStats.bytes),
+                )
             },
             onClick = onOpenCache,
         )
         SettingsDivider()
         SettingsMenuItem(
             icon = Icons.Filled.Image,
-            title = "缩略图缓存",
+            title = stringResource(R.string.settings_thumbnail_cache_title),
             subtitle = if (state.thumbnailStats.isEmpty) {
-                "暂无缓存"
+                stringResource(R.string.settings_cache_empty)
             } else {
-                "${state.thumbnailStats.entries} 张 · ${formatBytes(state.thumbnailStats.bytes)}"
+                pluralStringResource(
+                    R.plurals.settings_thumbnail_cache_summary,
+                    state.thumbnailStats.entries,
+                    state.thumbnailStats.entries,
+                    formatBytes(state.thumbnailStats.bytes),
+                )
             },
             onClick = onOpenThumbnailCache,
         )
@@ -416,11 +505,12 @@ private fun SettingsMenuItem(
 // ── 二级：外观 ────────────────────────────────────────────────────
 
 /** 一级菜单上的摘要：模式 + 动态取色状态。 */
+@Composable
 private fun appearanceSummary(prefs: ThemePreferences): String {
     val color = when {
         !supportsDynamicColor -> null
-        prefs.dynamicColor -> "动态取色"
-        else -> "固定配色"
+        prefs.dynamicColor -> stringResource(R.string.settings_appearance_dynamic_color)
+        else -> stringResource(R.string.settings_appearance_fixed_color)
     }
     return listOfNotNull(prefs.mode.displayName, color).joinToString(" · ")
 }
@@ -438,15 +528,21 @@ private fun AppearanceSettingsSection(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("主题模式", style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.settings_appearance_theme_mode_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 ThemeMode.entries.forEach { mode ->
                     RadioOptionRow(
                         title = mode.displayName,
                         subtitle = when (mode) {
-                            ThemeMode.FOLLOW_SYSTEM -> "随系统深浅色切换"
-                            ThemeMode.LIGHT -> "始终使用浅色"
-                            ThemeMode.DARK -> "始终使用深色"
+                            ThemeMode.FOLLOW_SYSTEM ->
+                                stringResource(R.string.settings_appearance_mode_follow_system_desc)
+                            ThemeMode.LIGHT ->
+                                stringResource(R.string.settings_appearance_mode_light_desc)
+                            ThemeMode.DARK ->
+                                stringResource(R.string.settings_appearance_mode_dark_desc)
                         },
                         selected = themePrefs.mode == mode,
                         onClick = { onModeChange(mode) },
@@ -462,12 +558,15 @@ private fun AppearanceSettingsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("动态取色", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.settings_appearance_dynamic_color),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                     Text(
                         text = if (supportsDynamicColor) {
-                            "配色跟随系统壁纸（Material You）。关闭后使用应用自带的蓝色色板。"
+                            stringResource(R.string.settings_appearance_dynamic_color_desc_supported)
                         } else {
-                            "需要 Android 12 及以上系统，当前使用应用自带的蓝色色板。"
+                            stringResource(R.string.settings_appearance_dynamic_color_desc_unsupported)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -501,10 +600,12 @@ private fun SubtitleSettingsSection(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("默认字幕语言", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "打开视频时，优先自动选中的内嵌字幕轨道所用的语言。" +
-                    "默认简体中文（sc）。片源没有匹配语言的字幕时，保留视频自带的第一条字幕。",
+                stringResource(R.string.settings_subtitle_default_language_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = stringResource(R.string.settings_subtitle_default_language_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -523,10 +624,13 @@ private fun SubtitleSettingsSection(
 
             SectionDivider()
 
-            Text("字幕样式", style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.settings_subtitle_style_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
 
             LabeledSlider(
-                label = "字号",
+                label = stringResource(R.string.common_text_size_label),
                 valueText = SubtitlePreferenceCodec.describeTextSize(subtitlePrefs.textSizeSp),
                 value = subtitlePrefs.textSizeSp.toFloat(),
                 range = SubtitlePreferenceCodec.MIN_TEXT_SIZE_SP.toFloat()..
@@ -541,9 +645,16 @@ private fun SubtitleSettingsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("描边", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = if (subtitlePrefs.outlineEnabled) "细黑边" else "关（纯白字）",
+                        stringResource(R.string.subtitle_outline_label),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = if (subtitlePrefs.outlineEnabled) {
+                            stringResource(R.string.subtitle_outline_on)
+                        } else {
+                            stringResource(R.string.subtitle_outline_off)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -557,7 +668,7 @@ private fun SubtitleSettingsSection(
                 )
             }
 
-            TextButton(onClick = onReset) { Text("恢复默认") }
+            TextButton(onClick = onReset) { Text(stringResource(R.string.common_restore_defaults)) }
         }
     }
 }
@@ -620,9 +731,16 @@ private fun DanmakuSettingsSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("显示弹幕", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = if (prefs.enabled) "开启" else "关闭",
+                        stringResource(R.string.settings_danmaku_enabled_label),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = if (prefs.enabled) {
+                            stringResource(R.string.settings_danmaku_state_on)
+                        } else {
+                            stringResource(R.string.settings_danmaku_state_off)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -633,8 +751,11 @@ private fun DanmakuSettingsSection(
             SectionDivider()
 
             LabeledSlider(
-                label = "透明度",
-                valueText = "${prefs.alphaPercent}%",
+                label = stringResource(R.string.danmaku_alpha_label),
+                valueText = stringResource(
+                    R.string.danmaku_percent_value,
+                    prefs.alphaPercent,
+                ),
                 value = prefs.alphaPercent.toFloat(),
                 range = DanmakuPreferenceCodec.MIN_ALPHA_PERCENT.toFloat()..
                     DanmakuPreferenceCodec.MAX_ALPHA_PERCENT.toFloat(),
@@ -643,8 +764,11 @@ private fun DanmakuSettingsSection(
             )
 
             LabeledSlider(
-                label = "字号",
-                valueText = "${prefs.textScalePercent}%",
+                label = stringResource(R.string.common_text_size_label),
+                valueText = stringResource(
+                    R.string.danmaku_percent_value,
+                    prefs.textScalePercent,
+                ),
                 value = prefs.textScalePercent.toFloat(),
                 range = DanmakuPreferenceCodec.MIN_TEXT_SCALE_PERCENT.toFloat()..
                     DanmakuPreferenceCodec.MAX_TEXT_SCALE_PERCENT.toFloat(),
@@ -653,13 +777,16 @@ private fun DanmakuSettingsSection(
             )
 
             LabeledSlider(
-                label = "显示区域",
+                label = stringResource(R.string.danmaku_display_area_label),
                 valueText = if (prefs.displayAreaPercent >=
                     DanmakuPreferenceCodec.MAX_DISPLAY_AREA_PERCENT
                 ) {
-                    "整屏"
+                    stringResource(R.string.danmaku_display_area_full)
                 } else {
-                    "${prefs.displayAreaPercent}%"
+                    stringResource(
+                        R.string.danmaku_percent_value,
+                        prefs.displayAreaPercent,
+                    )
                 },
                 value = prefs.displayAreaPercent.toFloat(),
                 range = DanmakuPreferenceCodec.MIN_DISPLAY_AREA_PERCENT.toFloat()..
@@ -668,13 +795,13 @@ private fun DanmakuSettingsSection(
                 onChangeFinished = onCommitStyle,
             )
             Text(
-                text = "弹幕只铺在画面上部这块区域里。调小它 → 可用轨道变少 → 挤不进来的弹幕会被丢掉。",
+                text = stringResource(R.string.settings_danmaku_display_area_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             LabeledSlider(
-                label = "滚动时长",
+                label = stringResource(R.string.danmaku_scroll_seconds_label),
                 valueText = "%.1fs".format(prefs.scrollSeconds),
                 value = prefs.scrollSeconds,
                 range = DanmakuPreferenceCodec.MIN_SCROLL_SECONDS..
@@ -684,9 +811,9 @@ private fun DanmakuSettingsSection(
             )
 
             LabeledSlider(
-                label = "描边宽度",
+                label = stringResource(R.string.danmaku_stroke_width_label),
                 valueText = if (prefs.strokeWidthDp <= 0f) {
-                    "实心"
+                    stringResource(R.string.danmaku_stroke_solid)
                 } else {
                     "%.1fdp".format(prefs.strokeWidthDp)
                 },
@@ -702,8 +829,10 @@ private fun DanmakuSettingsSection(
             OutlinedTextField(
                 value = rulesDraft,
                 onValueChange = { rulesDraft = it },
-                label = { Text("屏蔽词（一行一条）") },
-                placeholder = { Text("前排\n看过的都懂\n/^\\d+$/  ← 斜杠包裹表示正则") },
+                label = { Text(stringResource(R.string.danmaku_block_rules_label)) },
+                placeholder = {
+                    Text(stringResource(R.string.danmaku_block_rules_placeholder))
+                },
                 minLines = 3,
                 maxLines = 6,
                 modifier = Modifier
@@ -719,12 +848,12 @@ private fun DanmakuSettingsSection(
                     onClick = { onApplyBlockRules(rulesDraft) },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("应用屏蔽词")
+                    Text(stringResource(R.string.danmaku_block_rules_apply))
                 }
-                TextButton(onClick = onReset) { Text("恢复默认") }
+                TextButton(onClick = onReset) { Text(stringResource(R.string.common_restore_defaults)) }
             }
             Text(
-                text = "普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。",
+                text = stringResource(R.string.danmaku_block_rules_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -751,7 +880,7 @@ private fun CredentialsSection(
     OutlinedTextField(
         value = state.appId,
         onValueChange = onAppIdChange,
-        label = { Text("AppId") },
+        label = { Text(stringResource(R.string.settings_credentials_app_id_label)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         modifier = Modifier.fillMaxWidth(),
@@ -760,7 +889,7 @@ private fun CredentialsSection(
     OutlinedTextField(
         value = state.appSecret,
         onValueChange = onAppSecretChange,
-        label = { Text("AppSecret") },
+        label = { Text(stringResource(R.string.settings_credentials_app_secret_label)) },
         singleLine = true,
         visualTransformation = if (state.secretVisible) {
             VisualTransformation.None
@@ -775,7 +904,11 @@ private fun CredentialsSection(
                     } else {
                         Icons.Filled.Visibility
                     },
-                    contentDescription = if (state.secretVisible) "隐藏" else "显示",
+                    contentDescription = if (state.secretVisible) {
+                        stringResource(R.string.settings_cd_hide_secret)
+                    } else {
+                        stringResource(R.string.settings_cd_show_secret)
+                    },
                 )
             }
         },
@@ -795,7 +928,7 @@ private fun CredentialsSection(
             if (state.verifying) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
-                Text("测试连接")
+                Text(stringResource(R.string.settings_credentials_test_connection))
             }
         }
 
@@ -804,7 +937,7 @@ private fun CredentialsSection(
             enabled = state.inputComplete,
             modifier = Modifier.weight(1f),
         ) {
-            Text("保存")
+            Text(stringResource(R.string.settings_credentials_save))
         }
     }
 
@@ -816,12 +949,11 @@ private fun CredentialsSection(
         enabled = state.configured,
         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
     ) {
-        Text("清除凭据")
+        Text(stringResource(R.string.settings_credentials_clear))
     }
 
     Text(
-        text = "凭据只保存在本机应用私有目录，且不参与系统备份；" +
-            "AppSecret 不会写入 APK，也不会打进任何日志。",
+        text = stringResource(R.string.settings_credentials_privacy_desc),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -841,7 +973,9 @@ private fun CacheSection(
         clearing = clearing,
         onClear = onClear,
     )
-    OutlinedButton(onClick = onRefresh) { Text("刷新缓存统计") }
+    OutlinedButton(onClick = onRefresh) {
+        Text(stringResource(R.string.settings_cache_refresh_stats))
+    }
 }
 
 // ── 二级：缩略图缓存 ──────────────────────────────────────────────
@@ -860,13 +994,21 @@ private fun ThumbnailCacheSection(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("缩略图缓存", style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.settings_thumbnail_cache_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
 
             Text(
                 text = if (stats.isEmpty) {
-                    "暂无缓存。文件列表里的视频缩略图会缓存到本地，减少重复抽帧。"
+                    stringResource(R.string.settings_thumbnail_cache_empty_desc)
                 } else {
-                    "${stats.entries} 张缩略图 · ${formatBytes(stats.bytes)}"
+                    pluralStringResource(
+                        R.plurals.settings_thumbnail_cache_detail,
+                        stats.entries,
+                        stats.entries,
+                        formatBytes(stats.bytes),
+                    )
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -878,19 +1020,20 @@ private fun ThumbnailCacheSection(
                 if (clearing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("清除缓存")
+                    Text(stringResource(R.string.settings_thumbnail_cache_clear))
                 }
             }
 
             Text(
-                text = "缩略图缓存用于加速文件列表的加载；清除后再次浏览会重新生成，" +
-                    "不影响视频文件本身。缓存最多占用约 128 MB，超出后自动回收最久未用的部分。",
+                text = stringResource(R.string.settings_thumbnail_cache_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
-    OutlinedButton(onClick = onRefresh) { Text("刷新缓存统计") }
+    OutlinedButton(onClick = onRefresh) {
+        Text(stringResource(R.string.settings_cache_refresh_stats))
+    }
 }
 
 /**
@@ -912,13 +1055,21 @@ private fun CacheCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("弹幕缓存", style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.settings_danmaku_cache_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
 
             Text(
                 text = if (stats.isEmpty) {
-                    "暂无缓存。播放过的剧集会把弹幕存在本地，减少重复请求。"
+                    stringResource(R.string.settings_danmaku_cache_empty_desc)
                 } else {
-                    "${stats.episodes} 个剧集 · ${formatBytes(stats.bytes)}"
+                    pluralStringResource(
+                        R.plurals.settings_danmaku_cache_summary,
+                        stats.episodes,
+                        stats.episodes,
+                        formatBytes(stats.bytes),
+                    )
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -930,13 +1081,12 @@ private fun CacheCard(
                 if (clearing) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("清理缓存")
+                    Text(stringResource(R.string.settings_danmaku_cache_clear))
                 }
             }
 
             Text(
-                text = "超过 24 小时的缓存会在应用启动时自动清理；" +
-                    "没有弹幕的剧集结果会保留 7 天，避免反复请求。",
+                text = stringResource(R.string.settings_danmaku_cache_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -979,20 +1129,27 @@ private fun StatusCard(configured: Boolean, applyUrl: String, onApply: () -> Uni
                     contentDescription = null,
                 )
                 Text(
-                    text = if (configured) "状态：已配置" else "状态：未配置",
+                    text = if (configured) {
+                        stringResource(R.string.settings_credentials_status_configured)
+                    } else {
+                        stringResource(R.string.settings_credentials_status_not_configured)
+                    },
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
             Text(
                 text = if (configured) {
-                    "文件识别与弹幕拉取已可用。"
+                    stringResource(R.string.settings_credentials_status_configured_desc)
                 } else {
-                    "未配置凭据时：本地扫描与本地播放照常可用，但无法识别文件、拉不到弹幕。"
+                    stringResource(R.string.settings_credentials_status_not_configured_desc)
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("申请入口：", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    stringResource(R.string.settings_credentials_apply_entry_label),
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 TextButton(onClick = onApply) { Text(applyUrl) }
             }
         }
@@ -1013,7 +1170,7 @@ private fun VerifyResultText(result: VerifyResult?) {
                 tint = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = "连接成功，凭据可用",
+                text = stringResource(R.string.settings_credentials_verify_success),
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -1029,7 +1186,7 @@ private fun VerifyResultText(result: VerifyResult?) {
                 tint = MaterialTheme.colorScheme.error,
             )
             Text(
-                text = result.message,
+                text = result.message.asString(),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
             )

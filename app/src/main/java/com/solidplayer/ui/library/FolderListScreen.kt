@@ -29,11 +29,14 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,12 +45,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -63,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
@@ -73,6 +78,8 @@ import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -84,6 +91,7 @@ import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solidplayer.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 
@@ -125,8 +133,11 @@ fun FolderListScreen(
     // 协程被取消 → `consumeMessage()` 永远执行不到 → `state.message` 一直是「扫描完成…」，
     // 下次回到首页时本 Effect 以同一个 key 重新启动，于是**又弹一遍**。
     // 先消费就没有这个窗口：消息在进入组合的那一刻就被取走，显示与否只影响这一次。
+    //
+    // `UiText.asString()` 是 @Composable，不能在副作用里调 —— 先在组合体里取好 `String`。
+    val messageText = state.message?.asString()
     LaunchedEffect(state.message) {
-        val message = state.message ?: return@LaunchedEffect
+        val message = messageText ?: return@LaunchedEffect
         viewModel.consumeMessage()
         snackbarHostState.showSnackbar(message)
     }
@@ -174,24 +185,29 @@ fun FolderListScreen(
         { index, grabY, rowHeight -> reorder.begin(latestDisplayed.value, index, grabY, rowHeight) }
     }
 
+    // 顶栏随列表滚动折叠：停在顶部时是展开态（标题更大），往下滚就收成普通高度，
+    // 回到顶部再展开。列表不够长（滚不动）时它一直是展开态。
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            TopAppBar(
-                title = { Text("文件夹") },
+            MediumTopAppBar(
+                title = { Text(stringResource(R.string.library_title)) },
                 actions = {
                     IconButton(onClick = viewModel::refresh, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "重新扫描")
+                        Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.common_rescan))
                     }
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_cd_more))
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("识别全部待识别") },
+                                text = { Text(stringResource(R.string.library_menu_identify_all)) },
                                 enabled = !state.busy && state.totalVideos > 0,
                                 onClick = {
                                     menuExpanded = false
@@ -199,7 +215,7 @@ fun FolderListScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("重新识别全部") },
+                                text = { Text(stringResource(R.string.library_menu_reidentify_all)) },
                                 enabled = !state.busy && state.totalVideos > 0,
                                 onClick = {
                                     menuExpanded = false
@@ -208,7 +224,15 @@ fun FolderListScreen(
                             )
                             if (state.identify.canRetryFailed) {
                                 DropdownMenuItem(
-                                    text = { Text("只重试失败的 ${state.identify.failedIds.size} 个") },
+                                    text = {
+                                        Text(
+                                            pluralStringResource(
+                                                R.plurals.library_menu_retry_failed,
+                                                state.identify.failedIds.size,
+                                                state.identify.failedIds.size,
+                                            ),
+                                        )
+                                    },
                                     enabled = !state.busy,
                                     onClick = {
                                         menuExpanded = false
@@ -218,7 +242,7 @@ fun FolderListScreen(
                             }
                             if (state.identify.running) {
                                 DropdownMenuItem(
-                                    text = { Text("取消识别") },
+                                    text = { Text(stringResource(R.string.library_menu_cancel_identify)) },
                                     onClick = {
                                         menuExpanded = false
                                         viewModel.cancelIdentify()
@@ -227,7 +251,7 @@ fun FolderListScreen(
                             }
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("设置") },
+                                text = { Text(stringResource(R.string.common_settings)) },
                                 onClick = {
                                     menuExpanded = false
                                     onOpenSettings()
@@ -236,6 +260,7 @@ fun FolderListScreen(
                         }
                     }
                 },
+                scrollBehavior = scrollBehavior,
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -279,6 +304,7 @@ fun FolderListScreen(
                         item(contentType = CONTENT_EMPTY) {
                             EmptyHint(
                                 scanning = state.scanning,
+                                onRescan = viewModel::refresh,
                                 modifier = Modifier.fillParentMaxSize(),
                             )
                         }
@@ -466,7 +492,15 @@ private fun FolderRow(
             BadgedBox(
                 badge = {
                     if (summary.newCount > 0) {
-                        Badge { Text(if (summary.newCount > 99) "99+" else summary.newCount.toString()) }
+                        Badge {
+                            Text(
+                                if (summary.newCount > 99) {
+                                    stringResource(R.string.library_badge_count_overflow)
+                                } else {
+                                    summary.newCount.toString()
+                                },
+                            )
+                        }
                     }
                 },
             ) {
@@ -492,7 +526,7 @@ private fun FolderRow(
                     if (entry.pinned) {
                         Icon(
                             imageVector = Icons.Filled.PushPin,
-                            contentDescription = "已置顶",
+                            contentDescription = stringResource(R.string.library_cd_pinned),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp),
                         )
@@ -507,7 +541,11 @@ private fun FolderRow(
                     )
                 }
                 Text(
-                    text = "${summary.videoCount} 个视频",
+                    text = pluralStringResource(
+                        R.plurals.library_row_video_count,
+                        summary.videoCount,
+                        summary.videoCount,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -520,7 +558,13 @@ private fun FolderRow(
                 onDismissRequest = { menuOpen = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text(if (entry.pinned) "取消置顶" else "置顶") },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (entry.pinned) R.string.library_menu_unpin else R.string.library_menu_pin,
+                            ),
+                        )
+                    },
                     onClick = {
                         menuOpen = false
                         onTogglePin(summary.folderPath)
@@ -541,13 +585,13 @@ private fun SummaryBar(folders: Int, videos: Int, newCount: Int) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "$folders 个文件夹 · $videos 个视频",
+            text = pluralStringResource(R.plurals.library_summary_counts, folders, folders, videos),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (newCount > 0) {
             Text(
-                text = "$newCount 个新视频",
+                text = pluralStringResource(R.plurals.library_summary_new_videos, newCount, newCount),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -583,11 +627,11 @@ private fun CredentialBanner(onClick: () -> Unit) {
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "尚未配置弹弹play 凭据",
+                    text = stringResource(R.string.library_banner_credential_title),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
-                    text = "本地扫描与播放不受影响",
+                    text = stringResource(R.string.library_banner_credential_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -598,7 +642,7 @@ private fun CredentialBanner(onClick: () -> Unit) {
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 ),
             ) {
-                Text("去设置")
+                Text(stringResource(R.string.library_banner_credential_action))
             }
         }
     }
@@ -631,23 +675,65 @@ private fun DegradedBanner() {
             )
             Spacer(modifier = Modifier.width(12.dp))
             Text(
-                text = "当前系统不允许遍历目录（Android 10 的分区存储限制），只能列出系统媒体库已索引的视频，" +
-                    "结果可能不全。",
+                text = stringResource(R.string.library_banner_degraded),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
     }
 }
 
+/**
+ * 空态：图标 + 一句话 + 「重新扫描」。
+ *
+ * 之前只有一行居中的字，既不知道「发生了什么」，也没有一个能按的动作
+ * （下拉刷新是手势，不该指望每个用户都会）。扫描中换成进度圈。
+ */
 @Composable
-private fun EmptyHint(scanning: Boolean, modifier: Modifier = Modifier) {
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Text(
-            text = if (scanning) "正在扫描手机里的视频…" else "没有找到任何视频文件夹，下拉可以重新扫描",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+private fun EmptyHint(scanning: Boolean, onRescan: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (scanning) {
+            CircularProgressIndicator()
+            Spacer(modifier = Modifier.size(16.dp))
+            Text(
+                text = stringResource(R.string.library_empty_scanning),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.VideoLibrary,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(56.dp),
+            )
+            Spacer(modifier = Modifier.size(16.dp))
+            Text(
+                text = stringResource(R.string.library_empty_title),
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.size(8.dp))
+            Text(
+                text = stringResource(R.string.library_empty_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.size(24.dp))
+            Button(onClick = onRescan) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(stringResource(R.string.common_rescan))
+            }
+        }
     }
 }
 

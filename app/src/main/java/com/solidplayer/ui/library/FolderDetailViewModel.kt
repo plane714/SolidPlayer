@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.solidplayer.R
 import com.solidplayer.core.data.db.MatchType
 import com.solidplayer.core.data.db.MediaFileEntity
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
@@ -18,6 +19,7 @@ import com.solidplayer.core.data.repository.MatchOutcome
 import com.solidplayer.core.data.repository.MatchRepository
 import com.solidplayer.core.data.repository.MediaRepository
 import com.solidplayer.core.data.repository.VideoLibraryRepository
+import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +39,7 @@ data class FolderDetailUiState(
     val matching: Boolean = false,
     val identify: LibraryIdentifyCoordinator.Progress = LibraryIdentifyCoordinator.Progress(),
     val dialog: LibraryDialog? = null,
-    val message: String? = null,
+    val message: UiText? = null,
 ) {
     /** 本目录里还没识别的（手动绑定的不算） */
     val pendingCount: Int
@@ -80,8 +82,9 @@ class FolderDetailViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         videos = videos,
+                        // 兜底的「文件夹」是可翻译文案，交给界面层（`folder_name_fallback`）处理
                         folderName = videos.firstOrNull()?.folderName
-                            ?: folderPath.substringAfterLast('/').ifBlank { "文件夹" },
+                            ?: folderPath.substringAfterLast('/'),
                     )
                 }
             }
@@ -93,7 +96,12 @@ class FolderDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             coordinator.progress.collect { progress ->
-                _state.update { it.copy(identify = progress, message = progress.message ?: it.message) }
+                _state.update {
+                    it.copy(
+                        identify = progress,
+                        message = progress.message?.let { text -> UiText.Raw(text) } ?: it.message,
+                    )
+                }
                 if (progress.message != null) coordinator.consumeMessage()
             }
         }
@@ -107,7 +115,7 @@ class FolderDetailViewModel @Inject constructor(
             .filter { it.episodeId == null && it.matchType != MatchType.MANUAL }
             .map { it.id }
         if (ids.isEmpty()) {
-            _state.update { it.copy(message = "本目录没有待识别的文件") }
+            _state.update { it.copy(message = UiText.res(R.string.folder_message_no_pending)) }
             return
         }
         coordinator.identifyFiles(ids)
@@ -134,12 +142,20 @@ class FolderDetailViewModel @Inject constructor(
         viewModelScope.launch {
             val text = runCatching { repository.refresh() }.fold(
                 onSuccess = { summary ->
-                    buildString {
-                        append("扫描完成：${summary.folders} 个文件夹，${summary.videos} 个视频")
-                        if (summary.removed > 0) append("，清理 ${summary.removed} 条失效记录")
+                    if (summary.removed > 0) {
+                        UiText.res(
+                            R.string.library_scan_done_with_removed,
+                            summary.folders,
+                            summary.videos,
+                            summary.removed,
+                        )
+                    } else {
+                        UiText.res(R.string.library_scan_done, summary.folders, summary.videos)
                     }
                 },
-                onFailure = { "扫描失败：${it.message ?: it.javaClass.simpleName}" },
+                onFailure = {
+                    UiText.res(R.string.library_scan_failed, it.message ?: it.javaClass.simpleName)
+                },
             )
             _state.update { it.copy(scanning = false, message = text) }
         }
@@ -162,10 +178,12 @@ class FolderDetailViewModel @Inject constructor(
         viewModelScope.launch {
             when (val result = repository.deleteOriginalFile(dialog.fileId)) {
                 DeleteOriginalFileResult.Deleted ->
-                    _state.update { it.copy(message = "已删除：${dialog.fileName}") }
+                    _state.update { it.copy(message = UiText.res(R.string.folder_message_deleted, dialog.fileName)) }
 
                 is DeleteOriginalFileResult.Failed ->
-                    _state.update { it.copy(message = "删除失败：${result.message}") }
+                    _state.update {
+                        it.copy(message = UiText.res(R.string.folder_message_delete_failed, result.message))
+                    }
             }
         }
     }
@@ -204,7 +222,7 @@ class FolderDetailViewModel @Inject constructor(
         val dialog = _state.value.dialog as? LibraryDialog.Identify ?: return
         val name = dialog.manualName.trim()
         if (name.isEmpty()) {
-            _state.update { it.copy(message = "请先输入文件名") }
+            _state.update { it.copy(message = UiText.res(R.string.folder_message_enter_filename)) }
             return
         }
         launchMatch(dialog.fileId, manual = true) { matchRepository.matchByFileName(name) }
@@ -227,7 +245,11 @@ class FolderDetailViewModel @Inject constructor(
                         pick != null -> {
                             bind(fileId, pick, manual, MatchType.HASH)
                             _state.update {
-                                it.copy(matching = false, dialog = null, message = "已自动匹配成功")
+                                it.copy(
+                                    matching = false,
+                                    dialog = null,
+                                    message = UiText.res(R.string.folder_message_auto_matched),
+                                )
                             }
                         }
 
@@ -242,7 +264,7 @@ class FolderDetailViewModel @Inject constructor(
                             it.copy(
                                 matching = false,
                                 dialog = null,
-                                message = "未找到匹配结果，可试试「手动搜索」，或把文件名改成规范形式（如「进击的巨人 - 07」）",
+                                message = UiText.res(R.string.folder_message_no_match),
                             )
                         }
                     }
@@ -259,7 +281,7 @@ class FolderDetailViewModel @Inject constructor(
             manual = dialog.manual,
             autoMatchType = MatchType.FILENAME,
         )
-        _state.update { it.copy(dialog = null, message = "已绑定：${candidate.displayName()}") }
+        _state.update { it.copy(dialog = null, message = candidate.boundMessage()) }
     }
 
     private fun bind(fileId: Long, result: MatchResultV2, manual: Boolean, autoMatchType: String) {
@@ -307,7 +329,9 @@ class FolderDetailViewModel @Inject constructor(
         val dialog = _state.value.dialog as? LibraryDialog.Search ?: return
         val keyword = dialog.keyword.trim()
         if (keyword.isEmpty()) {
-            _state.update { it.copy(dialog = dialog.copy(error = "请输入作品名")) }
+            _state.update {
+                it.copy(dialog = dialog.copy(error = UiText.res(R.string.search_error_empty_keyword)))
+            }
             return
         }
         updateSearchDialog { it.copy(searching = true, error = null) }
@@ -324,7 +348,11 @@ class FolderDetailViewModel @Inject constructor(
                         searched = true,
                         animes = result.data,
                         expandedAnimeId = result.data.firstOrNull()?.animeId,
-                        error = if (result.data.isEmpty()) "没有搜到相关作品，换个关键词试试" else null,
+                        error = if (result.data.isEmpty()) {
+                            UiText.res(R.string.search_error_no_result)
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -339,9 +367,13 @@ class FolderDetailViewModel @Inject constructor(
                 it.copy(
                     dialog = null,
                     message = if (ok) {
-                        "已手动绑定：${anime.animeTitle.orEmpty()} · ${episode.episodeTitle.orEmpty()}"
+                        UiText.res(
+                            R.string.folder_message_manual_bound,
+                            anime.animeTitle.orEmpty(),
+                            episode.episodeTitle.orEmpty(),
+                        )
                     } else {
-                        "绑定失败：该剧集编号无效"
+                        UiText.res(R.string.folder_message_bind_failed)
                     },
                 )
             }
@@ -359,20 +391,30 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun requireCredentials(): Boolean {
         if (_state.value.credentialsConfigured) return true
-        _state.update { it.copy(message = "尚未配置弹弹play 凭据，请先前往设置填写 AppId / AppSecret") }
+        _state.update { it.copy(message = UiText.res(R.string.common_credentials_missing)) }
         return false
     }
 
-    private fun describeFailure(failure: ApiResult.Failure): String = when {
-        failure.isCredentialMissing -> "尚未配置弹弹play 凭据，请先前往设置填写 AppId / AppSecret"
-        failure.isAuthFailure -> "AppId 或 AppSecret 有误，请前往设置重新填写"
-        else -> "识别失败：${failure.message}"
+    private fun describeFailure(failure: ApiResult.Failure): UiText = when {
+        failure.isCredentialMissing -> UiText.res(R.string.common_credentials_missing)
+        failure.isAuthFailure -> UiText.res(R.string.common_credentials_auth_failed)
+        else -> UiText.res(R.string.folder_message_identify_failed, failure.message)
     }
 }
 
-/** 候选在下拉/列表里的展示文案。 */
-fun MatchResultV2.displayName(): String {
-    val anime = animeTitle.orEmpty().ifBlank { "未知作品" }
-    val episode = episodeTitle.orEmpty().ifBlank { "episodeId=$episodeId" }
-    return "$anime · $episode"
+/**
+ * 绑定成功后的提示文案（候选的展示名嵌在里面）。
+ *
+ * 兜底词（未知作品 / `episodeId=`）本身是可翻译的，而 `UiText` 不能嵌套，
+ * 所以按「哪几段有值」拆成四条资源变体，而不是在这里拼字符串。
+ */
+private fun MatchResultV2.boundMessage(): UiText {
+    val anime = animeTitle?.takeIf { it.isNotBlank() }
+    val episode = episodeTitle?.takeIf { it.isNotBlank() }
+    return when {
+        anime != null && episode != null -> UiText.res(R.string.folder_message_bound, anime, episode)
+        anime != null -> UiText.res(R.string.folder_message_bound_episode_id, anime, episodeId)
+        episode != null -> UiText.res(R.string.folder_message_bound_unknown_work, episode)
+        else -> UiText.res(R.string.folder_message_bound_unknown_work_episode_id, episodeId)
+    }
 }

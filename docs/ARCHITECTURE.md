@@ -2828,4 +2828,67 @@ API ≤ 28 删共享目录文件仍走 `java.io.File`，只有 READ 删不掉；
 - 新增依赖：无。
 - 真机验证待做：文件夹行的按压反馈、授权页、识别弹窗在窄屏上的排版、播放页菜单的勾选与底栏一行是否排得下。
 
+---
+
+## 36. 动效与打磨（P2）：顶栏折叠、shared axis、空态、文案资源化（2026-12-07）
+
+### 36.1 需求
+
+> 继续 Material 改造的最后一步 P2：顶栏滚动折叠、设置二级页转场、空态补图标和操作按钮，
+> 以及把文案抽到 `strings.xml`。
+
+### 36.2 问题
+
+| 现象 | 根因 |
+|---|---|
+| 顶栏永远占着同样高度 | 用的是最小的 `TopAppBar`，没有接 `nestedScroll` |
+| 设置二级页是瞬间切换 | 一级 / 二级页靠一个 `when (page)` 切换，没有 `AnimatedContent`；而且**共用同一个 `ScrollState`**，从长页面切到短页面会停在半空 |
+| 空态只有一行字 | 没图标、没操作按钮；下拉刷新是手势，不能指望每个用户都会 |
+| 文案散落在代码里 | 约 260 处硬编码中文（含无障碍描述）；ViewModel 里的提示直接是 `String`；`strings.xml` 只有 `app_name` |
+
+### 36.3 落地
+
+| 位置 | 改动 |
+|---|---|
+| `FolderListScreen` / `FolderDetailScreen` / `SettingsScreen` | `MediumTopAppBar` + `TopAppBarDefaults.exitUntilCollapsedScrollBehavior()`，Scaffold 挂 `nestedScroll` |
+| `SettingsScreen` | 内容区换成 `AnimatedContent`：shared axis X（`slideIn/OutHorizontally` ±1/4 屏 + 淡入淡出，`SizeTransform(clip = false)`），方向按 `SettingsPage.ordinal` 判前进 / 返回；标题单独 `AnimatedContent` 淡入淡出；**每个页面各自 `rememberScrollState()`** |
+| `FolderListScreen` / `FolderDetailScreen` | 空态改成图标 + 标题 + 说明 + 「重新扫描」按钮，扫描中显示进度圈（仍然放在 `LazyColumn` 的单个 item 里，保住下拉刷新） |
+| `ui/common/UiText.kt`（新增） | `Raw` / `Res(id, args)` 两种形态 + `@Composable asString()`；ViewModel 只产出 `UiText`，界面层解析 |
+| 各 Screen / ViewModel | 面向用户的文字与无障碍描述全部改成 `stringResource` / `pluralStringResource` / `UiText.res`；数量型文案用 `plurals` |
+| `res/values/strings.xml` | 通用词条（`common_*`）+ 按模块分组的全部文案，共 222 条 string + 13 条 plurals |
+
+### 36.4 取舍
+
+- **只做中文一份资源**：抽出资源只是「可以国际化」的第一步，没有 `values-en` 就还不是多语言。
+  好处是不改任何可见文案（逐字不变），风险只在引用对不对。
+- **边界划在 app 模块**：core 三个模块里的失败 / 进度文案（`LibraryIdentifyCoordinator.Progress.message`、
+  `ApiCall` / `DandanplayCredentialRepository` / `VideoLibraryRepository` 的 `Failure.message`、
+  `SubtitleLanguage.displayName` 等）**没有动**，界面层用 `UiText.Raw` 原样透传。
+  彻底资源化要给 core 加自己的 `res` 并把 `String` 改成资源 id + 参数，属于另一块改动，不在 P2 里。
+- **设置页与播放页面板共用词条**：两处改的是同一批偏好，文案相同却各有一份 key 迟早跑偏，
+  所以合并成中性的 `danmaku_*` / `subtitle_*`（合并前逐条断言两边文案完全相同）。
+  措辞本来就不同的说明文字仍各留各的。
+- **`UiText` 不嵌套**：可翻译的兜底词嵌在数据里时（如「已绑定：未知作品 · episodeId=…」）用**多条资源变体**
+  按「哪几段有值」分支，而不是在 ViewModel 里拼字符串。
+- **ViewModel 用 `UiText` 而不是注入 `Context` / 换 `AndroidViewModel`**：ViewModel 不该持有 Context；
+  `UiText` 让「显示什么」和「怎么显示」分开，界面层在 Composable 里解析。
+- **`.asString()` 不能进 `LaunchedEffect`**：它是 `@Composable`。凡是协程块里要用的字符串，先在 Composable 体里取好。
+- **可翻译的兜底词嵌在数据里时用两条资源变体**（如「已绑定：X」/「已绑定：未知作品」），不在 ViewModel 里拼字符串。
+- **纯数值格式化不进资源**：时长、字节、倍速、偏移量由 `String.format` 之类在代码里算，
+  它们要按 locale 走格式化，不该塞进 `strings.xml`。
+- **设置页一级菜单与二级页共用一个 `MediumTopAppBar`**：两个页面形态一致，切换时顶栏不跳变；标题用 `AnimatedContent` 过渡。
+- **空态仍然放在 `LazyColumn` 里**：这是 P4 就定下的约定 —— 整块不可滚动时，最该刷新的空态反而拉不动。
+
+### 36.5 验证
+
+- `:app:testDebugUnitTest :app:assembleDebug --offline` → BUILD SUCCESSFUL
+- 抽取后做了引用一致性校验：代码里引用的 `R.string` / `R.plurals` 全部有定义，没有未被引用的死条目。
+- `:app:lintDebug` 仍失败，但**没有一条与资源相关**（没有格式串不匹配、未使用资源、硬编码文案）；
+  失败来自项目里既有的几类错误（Media3 `UnstableApi` 未 opt-in、`Environment.isExternalStorageManager` 的 NewApi、通知权限），与本次改动无关。
+- 改动面：`FolderListScreen`、`FolderDetailScreen`、`SettingsScreen`、全部 ViewModel 与弹窗、
+  `PlaybackMediaSession`、`PlayerScreen`、`ui/common/UiText.kt`、`ui/theme/Theme.kt`（一处 lint 提示）、`res/values/strings.xml`
+- 新增依赖：无；`core` 三个模块与 DB 均未动。
+- 真机验证待做：顶栏折叠的手感、设置二级页转场、空态排版、全部文案与原版逐字一致。
+
+
 

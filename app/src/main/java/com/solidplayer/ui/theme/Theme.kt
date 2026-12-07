@@ -1,6 +1,5 @@
 package com.solidplayer.ui.theme
 
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,6 +13,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 import com.solidplayer.core.data.preference.ThemeMode
 
@@ -86,7 +86,7 @@ fun SolidPlayerTheme(
         // 窗口底色也一起对齐：colors.xml 只能按**系统**深浅色给一份，
         // 开了动态取色或手动指定明暗后，窗口自己画的那几块像素（冷启动首帧前、窗口重绘时）
         // 必须跟着实际配色走，否则会闪一下异色。
-        window.setBackgroundDrawable(ColorDrawable(colorScheme.background.toArgb()))
+        window.setBackgroundDrawable(colorScheme.background.toArgb().toDrawable())
     }
 
     CompositionLocalProvider(LocalOverlayColorScheme provides overlayScheme) {

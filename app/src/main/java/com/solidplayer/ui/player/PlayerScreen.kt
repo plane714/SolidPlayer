@@ -96,6 +96,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +118,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import com.solidplayer.R
 import com.solidplayer.core.danmaku.DanmakuEngine
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.danmaku.render.DanmakuView
@@ -127,6 +129,7 @@ import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferences
 import com.solidplayer.core.player.EmbeddedSubtitleTrack
 import com.solidplayer.core.player.SolidPlayer
+import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.theme.LocalOverlayColorScheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -295,6 +298,14 @@ fun PlayerScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+
+    // 状态里的文案（UiText）先在 Composable 体里解析成 String：`asString()` 是 @Composable，
+    // 不能在下面那些 LaunchedEffect 的协程块里调用。
+    val episodeLabelUiText = state.episodeLabel
+    val messageUiText = state.message
+    val episodeLabelText = if (episodeLabelUiText != null) episodeLabelUiText.asString() else null
+    val danmakuStatusText = state.danmakuStatus.asString()
+    val messageText = if (messageUiText != null) messageUiText.asString() else null
 
     // 播放器与弹幕引擎的生命周期都挂在 Composable 上，离开页面即释放。
     // 「下一集」是原地换源（见 PlayerViewModel.switchEpisode），不会重建这两者。
@@ -490,13 +501,13 @@ fun PlayerScreen(
             uri = Uri.parse(uri),
             startPositionMs = state.startPositionMs,
             title = state.fileName,
-            subtitle = state.episodeLabel,
+            subtitle = episodeLabelText,
         )
     }
 
     // 通知上的两行文字跟着当前文件与集数走（「下一集」原地换源后要跟着换）
-    LaunchedEffect(state.fileName, state.episodeLabel) {
-        mediaSession.updateMetadata(state.fileName, state.episodeLabel.orEmpty())
+    LaunchedEffect(state.fileName, episodeLabelText) {
+        mediaSession.updateMetadata(state.fileName, episodeLabelText.orEmpty())
     }
 
     // ── 撤掉遮画面的黑幕（消「进页一闪满屏」）─────────────────────
@@ -595,7 +606,7 @@ fun PlayerScreen(
     // 反过来的话，`showSnackbar` 挂起期间页面一旦离开组合（退出去/换页），
     // 协程被取消、`consumeMessage()` 永远不会执行，这条消息会在下次进页时再弹一遍。
     LaunchedEffect(state.message) {
-        val message = state.message ?: return@LaunchedEffect
+        val message = messageText ?: return@LaunchedEffect
         viewModel.consumeMessage()
         snackbarHostState.showSnackbar(message)
     }
@@ -803,10 +814,12 @@ fun PlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
+                val defaultTitle = stringResource(R.string.player_topbar_default_title)
+                val subtitleSeparator = stringResource(R.string.player_topbar_subtitle_separator)
                 PlayerTopBar(
-                    fileName = state.fileName.ifBlank { "播放" },
-                    subtitle = listOfNotNull(state.episodeLabel, state.danmakuStatus)
-                        .joinToString(" · "),
+                    fileName = state.fileName.ifBlank { defaultTitle },
+                    subtitle = listOfNotNull(episodeLabelText, danmakuStatusText)
+                        .joinToString(subtitleSeparator),
                     compact = compact,
                     canReloadDanmaku = state.episodeId != null,
                     onBack = onBack,
@@ -871,7 +884,10 @@ fun PlayerScreen(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = "${formatSpeed(LONG_PRESS_SPEED)} 加速中",
+                        text = stringResource(
+                            R.string.player_overlay_accelerating,
+                            formatSpeed(LONG_PRESS_SPEED),
+                        ),
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                     )
@@ -890,12 +906,17 @@ fun PlayerScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "${formatTime(preview.positionMs)} / ${formatTime(durationMs)}",
+                            text = stringResource(
+                                R.string.player_overlay_seek_position,
+                                formatTime(preview.positionMs),
+                                formatTime(durationMs),
+                            ),
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                         )
                         Text(
-                            text = formatDelta(preview.deltaMs),
+                            text = formatDelta(preview.deltaMs)
+                                ?: stringResource(R.string.player_overlay_seek_no_change),
                             style = MaterialTheme.typography.labelMedium,
                             color = if (preview.deltaMs >= 0L) SeekForward else SeekBackward,
                         )
@@ -985,13 +1006,13 @@ private fun OverlayBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = state.danmakuStatus,
+            text = state.danmakuStatus.asString(),
             color = Color.White,
             style = MaterialTheme.typography.bodySmall,
         )
         // 识别中不给重试：请求还在飞，再点一下只会多打一次服务端
         if (state.retryable) {
-            TextButton(onClick = onRetry) { Text("重试") }
+            TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
         }
     }
 }
@@ -1028,7 +1049,7 @@ private fun PlayerTopBar(
         IconButton(onClick = onBack, modifier = Modifier.size(iconButtonSize)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
+                contentDescription = stringResource(R.string.common_cd_back),
                 tint = Color.White,
             )
         }
@@ -1055,7 +1076,7 @@ private fun PlayerTopBar(
         ) {
             Icon(
                 imageVector = Icons.Filled.Refresh,
-                contentDescription = "重新拉取弹幕",
+                contentDescription = stringResource(R.string.player_cd_reload_danmaku),
                 tint = if (canReloadDanmaku) Color.White else Color(0x59FFFFFF),
             )
         }
@@ -1072,7 +1093,7 @@ private fun PlayerBottomBar(
     playing: Boolean,
     compact: Boolean,
     danmakuEnabled: Boolean,
-    episodeLabel: String?,
+    episodeLabel: UiText?,
     speed: Float,
     speedMenuOpen: Boolean,
     subtitleTracks: List<EmbeddedSubtitleTrack>,
@@ -1106,6 +1127,8 @@ private fun PlayerBottomBar(
         0f
     }
     val iconButtonSize = if (compact) 44.dp else 48.dp
+    // 集数标签是 ViewModel 产出的 UiText，在这里换成真正的文本
+    val episodeLabelText = if (episodeLabel != null) episodeLabel.asString() else ""
 
     Column(
         modifier = Modifier
@@ -1127,13 +1150,13 @@ private fun PlayerBottomBar(
                 color = Color.White,
             )
             Text(
-                text = " / ${formatTime(durationMs)}",
+                text = stringResource(R.string.player_bottombar_duration, formatTime(durationMs)),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xB3FFFFFF),
             )
             Spacer(Modifier.width(12.dp))
             Text(
-                text = episodeLabel.orEmpty(),
+                text = episodeLabelText,
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xB3FFFFFF),
                 maxLines = 1,
@@ -1158,18 +1181,24 @@ private fun PlayerBottomBar(
             IconButton(onClick = onTogglePlay, modifier = Modifier.size(iconButtonSize)) {
                 Icon(
                     imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (playing) "暂停" else "播放",
+                    contentDescription = if (playing) {
+                        stringResource(R.string.player_cd_pause)
+                    } else {
+                        stringResource(R.string.player_cd_play)
+                    },
                     tint = Color.White,
                 )
             }
             DanmakuToggle(enabled = danmakuEnabled, compact = compact, onClick = onToggleDanmaku)
+            // semantics 的 lambda 不是 @Composable，描述文字要先在 Composable 体里取好
+            val danmakuSettingsCd = stringResource(R.string.player_cd_danmaku_settings)
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(iconButtonSize)) {
                 DanmakuScreenIcon(
                     badge = DanmakuGlyphBadge.Gear,
                     frameTint = Color.White,
                     badgeTint = Color.White,
                     compact = compact,
-                    modifier = Modifier.semantics { contentDescription = "弹幕设置" },
+                    modifier = Modifier.semantics { contentDescription = danmakuSettingsCd },
                 )
             }
             Spacer(Modifier.weight(1f))
@@ -1203,7 +1232,11 @@ private fun PlayerBottomBar(
                     } else {
                         Icons.Filled.Fullscreen
                     },
-                    contentDescription = if (isFullscreen) "退出全屏" else "进入全屏",
+                    contentDescription = if (isFullscreen) {
+                        stringResource(R.string.player_cd_exit_fullscreen)
+                    } else {
+                        stringResource(R.string.player_cd_enter_fullscreen)
+                    },
                     tint = Color.White,
                 )
             }
@@ -1384,12 +1417,18 @@ private fun DanmakuScreenIcon(
 /** 弹幕开关。图标样式照参考图：带天线的屏幕 + 「弹」字，右下角对勾随开关变色。 */
 @Composable
 private fun DanmakuToggle(enabled: Boolean, compact: Boolean, onClick: () -> Unit) {
+    // semantics 的 lambda 不是 @Composable，描述文字要先在 Composable 体里取好
+    val toggleDescription = if (enabled) {
+        stringResource(R.string.player_cd_danmaku_off)
+    } else {
+        stringResource(R.string.player_cd_danmaku_on)
+    }
     IconButton(
         onClick = onClick,
         modifier = Modifier
             .size(if (compact) 44.dp else 48.dp)
             .semantics {
-                contentDescription = if (enabled) "关闭弹幕" else "开启弹幕"
+                contentDescription = toggleDescription
             },
     ) {
         DanmakuScreenIcon(
@@ -1437,7 +1476,7 @@ private fun SubtitleTrackButton(
         ) {
             // 参考图里「字幕」是纯文字、不带图标
             Text(
-                text = "字幕",
+                text = stringResource(R.string.player_bottombar_subtitle),
                 style = toggleTextStyle(compact),
                 color = if (active) Color.White else Color(0x99FFFFFF),
             )
@@ -1445,7 +1484,7 @@ private fun SubtitleTrackButton(
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
             if (tracks.isEmpty()) {
                 DropdownMenuItem(
-                    text = { Text("本视频没有内嵌字幕") },
+                    text = { Text(stringResource(R.string.player_subtitle_menu_empty)) },
                     enabled = false,
                     onClick = {},
                 )
@@ -1462,7 +1501,7 @@ private fun SubtitleTrackButton(
                 }
                 HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text("关闭字幕") },
+                    text = { Text(stringResource(R.string.player_subtitle_menu_off)) },
                     trailingIcon = if (active) null else check,
                     onClick = {
                         onSubtitleOff()
@@ -1481,6 +1520,12 @@ private fun NextEpisodeButton(
     compact: Boolean,
     onClick: () -> Unit,
 ) {
+    // 有标题就把标题带进描述（「下一集：xxx」），没有就只说「下一集」—— 两条资源变体，不做拼接
+    val nextDescription = if (nextEpisodeTitle != null) {
+        stringResource(R.string.player_cd_next_episode_title, nextEpisodeTitle)
+    } else {
+        stringResource(R.string.player_cd_next_episode)
+    }
     TextButton(
         onClick = onClick,
         enabled = enabled,
@@ -1489,13 +1534,13 @@ private fun NextEpisodeButton(
     ) {
         Icon(
             imageVector = Icons.Filled.SkipNext,
-            contentDescription = nextEpisodeTitle?.let { "下一集：$it" } ?: "下一集",
+            contentDescription = nextDescription,
             tint = if (enabled) Color.White else Color(0x59FFFFFF),
             modifier = Modifier.size(if (compact) 16.dp else 18.dp),
         )
         Spacer(Modifier.width(if (compact) 2.dp else 4.dp))
         Text(
-            text = "下一集",
+            text = stringResource(R.string.player_bottombar_next_episode),
             style = toggleTextStyle(compact),
             color = if (enabled) Color.White else Color(0x59FFFFFF),
         )
@@ -1518,7 +1563,7 @@ private fun SpeedButton(
         ) {
             // 参考图里「倍速」是纯文字；当前倍速在展开菜单里用勾选标出
             Text(
-                text = "倍速",
+                text = stringResource(R.string.player_bottombar_speed),
                 style = toggleTextStyle(compact),
                 color = Color.White,
             )
@@ -1650,20 +1695,24 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("弹幕与字幕", style = MaterialTheme.typography.titleSmall, color = Overlay.Label)
+                    Text(
+                        text = stringResource(R.string.player_panel_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Overlay.Label,
+                    )
                     TextButton(
                         onClick = onReset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
                     ) {
-                        Text("重置")
+                        Text(stringResource(R.string.common_reset))
                     }
                 }
 
-                SectionTitle("弹幕")
+                SectionTitle(stringResource(R.string.danmaku_title))
 
                 LabeledSlider(
-                    label = "透明度",
-                    valueText = "${prefs.alphaPercent}%",
+                    label = stringResource(R.string.danmaku_alpha_label),
+                    valueText = stringResource(R.string.danmaku_percent_value, prefs.alphaPercent),
                     value = prefs.alphaPercent.toFloat(),
                     range = DanmakuPreferenceCodec.MIN_ALPHA_PERCENT.toFloat()..
                         DanmakuPreferenceCodec.MAX_ALPHA_PERCENT.toFloat(),
@@ -1672,8 +1721,11 @@ private fun PlaySettingsPanel(
                 )
 
                 LabeledSlider(
-                    label = "字号",
-                    valueText = "${prefs.textScalePercent}%",
+                    label = stringResource(R.string.common_text_size_label),
+                    valueText = stringResource(
+                        R.string.danmaku_percent_value,
+                        prefs.textScalePercent,
+                    ),
                     value = prefs.textScalePercent.toFloat(),
                     range = DanmakuPreferenceCodec.MIN_TEXT_SCALE_PERCENT.toFloat()..
                         DanmakuPreferenceCodec.MAX_TEXT_SCALE_PERCENT.toFloat(),
@@ -1682,13 +1734,13 @@ private fun PlaySettingsPanel(
                 )
 
                 LabeledSlider(
-                    label = "显示区域",
+                    label = stringResource(R.string.danmaku_display_area_label),
                     valueText = if (prefs.displayAreaPercent >=
                         DanmakuPreferenceCodec.MAX_DISPLAY_AREA_PERCENT
                     ) {
-                        "整屏"
+                        stringResource(R.string.danmaku_display_area_full)
                     } else {
-                        "${prefs.displayAreaPercent}%"
+                        stringResource(R.string.danmaku_percent_value, prefs.displayAreaPercent)
                     },
                     value = prefs.displayAreaPercent.toFloat(),
                     range = DanmakuPreferenceCodec.MIN_DISPLAY_AREA_PERCENT.toFloat()..
@@ -1698,15 +1750,17 @@ private fun PlaySettingsPanel(
                 )
 
                 Text(
-                    text = "弹幕只铺在画面上部这块区域里。调小它 → 可用轨道变少 → " +
-                        "挤不进来的弹幕会被丢掉，是把「弹幕太密、挡画面」压下去最直接的一项。",
+                    text = stringResource(R.string.player_panel_display_area_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
 
                 LabeledSlider(
-                    label = "滚动时长",
-                    valueText = "%.1fs".format(prefs.scrollSeconds),
+                    label = stringResource(R.string.danmaku_scroll_seconds_label),
+                    valueText = stringResource(
+                        R.string.player_panel_scroll_seconds_value,
+                        prefs.scrollSeconds,
+                    ),
                     value = prefs.scrollSeconds,
                     range = DanmakuPreferenceCodec.MIN_SCROLL_SECONDS..
                         DanmakuPreferenceCodec.MAX_SCROLL_SECONDS,
@@ -1715,17 +1769,17 @@ private fun PlaySettingsPanel(
                 )
 
                 Text(
-                    text = "滚动时长越长，弹幕飘得越慢、同屏条数越多。",
+                    text = stringResource(R.string.player_panel_scroll_seconds_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
 
                 LabeledSlider(
-                    label = "描边宽度",
+                    label = stringResource(R.string.danmaku_stroke_width_label),
                     valueText = if (prefs.strokeWidthDp <= 0f) {
-                        "实心"
+                        stringResource(R.string.danmaku_stroke_solid)
                     } else {
-                        "%.1fdp".format(prefs.strokeWidthDp)
+                        stringResource(R.string.player_panel_stroke_width_value, prefs.strokeWidthDp)
                     },
                     value = prefs.strokeWidthDp,
                     range = DanmakuPreferenceCodec.MIN_STROKE_DP..
@@ -1734,7 +1788,7 @@ private fun PlaySettingsPanel(
                     onChangeFinished = onCommitStyle,
                 )
                 Text(
-                    text = "黑边是白色弹幕落在亮背景上时的兜底；拖到最左（实心）就只剩文字本身。",
+                    text = stringResource(R.string.player_panel_stroke_width_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
@@ -1747,7 +1801,11 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("时轴偏移", style = MaterialTheme.typography.bodyMedium, color = Overlay.Label)
+                    Text(
+                        text = stringResource(R.string.player_panel_offset_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Overlay.Label,
+                    )
                     Text(
                         text = formatOffset(offsetMs),
                         style = MaterialTheme.typography.labelLarge,
@@ -1763,19 +1821,19 @@ private fun PlaySettingsPanel(
                         onClick = { onNudgeOffset(-OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) { Text("−0.5s") }
+                    ) { Text(stringResource(R.string.player_panel_offset_minus)) }
                     Button(
                         onClick = { onNudgeOffset(OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) { Text("+0.5s") }
+                    ) { Text(stringResource(R.string.player_panel_offset_plus)) }
                     TextButton(
                         onClick = onResetOffset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
-                    ) { Text("归零") }
+                    ) { Text(stringResource(R.string.player_panel_offset_reset)) }
                 }
                 Text(
-                    text = "偏移量按集保存，下次打开自动生效。",
+                    text = stringResource(R.string.player_panel_offset_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
@@ -1785,8 +1843,10 @@ private fun PlaySettingsPanel(
                 OutlinedTextField(
                     value = rulesDraft,
                     onValueChange = { rulesDraft = it },
-                    label = { Text("屏蔽词（一行一条）") },
-                    placeholder = { Text("前排\n看过的都懂\n/^\\d+$/  ← 斜杠包裹表示正则") },
+                    label = { Text(stringResource(R.string.danmaku_block_rules_label)) },
+                    placeholder = {
+                        Text(stringResource(R.string.danmaku_block_rules_placeholder))
+                    },
                     minLines = 3,
                     maxLines = 6,
                     modifier = Modifier
@@ -1803,19 +1863,19 @@ private fun PlaySettingsPanel(
                         onClick = { onApplyBlockRules(rulesDraft) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("应用屏蔽词")
+                        Text(stringResource(R.string.danmaku_block_rules_apply))
                     }
                     TextButton(
                         onClick = onReset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
-                    ) { Text("恢复默认") }
+                    ) { Text(stringResource(R.string.common_restore_defaults)) }
                 }
 
                 Text(
                     text = if (blockedCount > 0) {
-                        "当前已屏蔽 $blockedCount 条。普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。"
+                        stringResource(R.string.danmaku_block_rules_desc_blocked, blockedCount)
                     } else {
-                        "普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。"
+                        stringResource(R.string.danmaku_block_rules_desc)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
@@ -1825,10 +1885,10 @@ private fun PlaySettingsPanel(
 
                 // ── 字幕（走 PlayerView 内置的字幕层）──────────────────────
                 // 与弹幕刻意用同一套滑杆 / 开关形态：都是「调一个显示参数」，长得一样才好上手。
-                SectionTitle("字幕")
+                SectionTitle(stringResource(R.string.subtitle_title))
 
                 LabeledSlider(
-                    label = "字号",
+                    label = stringResource(R.string.common_text_size_label),
                     valueText = SubtitlePreferenceCodec.describeTextSize(subtitlePrefs.textSizeSp),
                     value = subtitlePrefs.textSizeSp.toFloat(),
                     range = SubtitlePreferenceCodec.MIN_TEXT_SIZE_SP.toFloat()..
@@ -1843,9 +1903,17 @@ private fun PlaySettingsPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("描边", style = MaterialTheme.typography.bodyMedium, color = Overlay.Label)
                         Text(
-                            text = if (subtitlePrefs.outlineEnabled) "细黑边" else "关（纯白字）",
+                            text = stringResource(R.string.subtitle_outline_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Overlay.Label,
+                        )
+                        Text(
+                            text = if (subtitlePrefs.outlineEnabled) {
+                                stringResource(R.string.subtitle_outline_on)
+                            } else {
+                                stringResource(R.string.subtitle_outline_off)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Overlay.Hint,
                         )
@@ -1859,8 +1927,7 @@ private fun PlaySettingsPanel(
                     )
                 }
                 Text(
-                    text = "字幕固定为白字、无黑底方块（不再跟随字幕文件自带的样式）；" +
-                        "描边的粗细由播放器内置字幕层决定，这里只能选有没有。",
+                    text = stringResource(R.string.player_panel_subtitle_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
@@ -2110,9 +2177,12 @@ private fun formatOffset(offsetMs: Long): String {
     return "$sign%.1fs".format(abs / 1000.0)
 }
 
-/** 横滑浮层上的位移文案，如「+00:35」「-02:10」「原位」。 */
-private fun formatDelta(deltaMs: Long): String = when {
-    deltaMs == 0L -> "原位"
+/**
+ * 横滑浮层上的位移文案，如「+00:35」「-02:10」；位移为 0 时返回 null，
+ * 由调用处换成资源里的「原位」（这个词是文案，不该留在格式化函数里）。
+ */
+private fun formatDelta(deltaMs: Long): String? = when {
+    deltaMs == 0L -> null
     deltaMs > 0L -> "+${formatTime(deltaMs)}"
     else -> "-${formatTime(-deltaMs)}"
 }
