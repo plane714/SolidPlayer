@@ -65,13 +65,15 @@ class SolidPlayer(context: Context) {
             .setTitle(title?.takeIf { it.isNotBlank() })
             .setArtist(subtitle?.takeIf { it.isNotBlank() } ?: DEFAULT_ARTIST)
             .build()
+        // 播放意图必须先于 prepare 落下：false 表示这次起播要等调用方在视频输出就绪后
+        // 再显式 play()，不能在 prepare 完成时越过首帧门控先出声。
+        player.playWhenReady = autoPlay
         player.setMediaItem(MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build())
         player.prepare()
         if (startPositionMs > 0L) {
             // prepare 之后再 seek，避免 seek 落在未准备好的时间轴上被丢弃
             player.seekTo(startPositionMs)
         }
-        player.playWhenReady = autoPlay
     }
 
     fun play() {

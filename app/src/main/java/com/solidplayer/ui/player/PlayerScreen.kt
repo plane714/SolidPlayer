@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.TypedValue
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -83,7 +84,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -112,10 +113,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.solidplayer.R
@@ -145,8 +149,58 @@ private const val LONG_PRESS_SPEED = 3f
 /** 播放中控制层的自动隐藏延时。 */
 private const val CONTROLS_AUTO_HIDE_MS = 3_500L
 
-/** 黑幕的兜底揭示时限：超过它还没拿到视频宽高就直接放行，见 [PlayerScreen] 里的说明。 */
-private const val SURFACE_REVEAL_TIMEOUT_MS = 1_500L
+/** 与 Media3 `AspectRatioFrameLayout` 相同的显示比例容差。 */
+private const val ASPECT_RATIO_TOLERANCE = 0.01f
+
+/** 初始化超时只显示错误，绝不靠它强行揭示视频。 */
+private const val SURFACE_STARTUP_TIMEOUT_MS = 10_000L
+
+/**
+ * 计算旋转后实际显示到屏幕上的宽高比。
+ *
+ * 不能只看编码宽高：变形片源要乘 SAR；旋转 90°/270° 后显示宽高还要互换。
+ */
+internal fun displayAspectRatio(
+    width: Int,
+    height: Int,
+    pixelWidthHeightRatio: Float,
+    rotationDegrees: Int,
+): Float? {
+    if (width <= 0 || height <= 0 ||
+        !pixelWidthHeightRatio.isFinite() || pixelWidthHeightRatio <= 0f
+    ) {
+        return null
+    }
+    val unrotatedRatio = width * pixelWidthHeightRatio / height
+    val rotation = ((rotationDegrees % 360) + 360) % 360
+    return if (rotation == 90 || rotation == 270) 1f / unrotatedRatio else unrotatedRatio
+}
+
+/** 当前 Surface 是否已经按目标显示比例布局（允许 Media3 同款的 1% 舍入/形变余量）。 */
+internal fun matchesDisplayAspectRatio(width: Int, height: Int, targetRatio: Float): Boolean {
+    if (width <= 0 || height <= 0 || !targetRatio.isFinite() || targetRatio <= 0f) return false
+    val actualRatio = width.toFloat() / height
+    return abs(actualRatio / targetRatio - 1f) <= ASPECT_RATIO_TOLERANCE
+}
+
+private fun Tracks.selectedVideoAspectRatio(): Float? {
+    for (group in groups) {
+        if (group.type != C.TRACK_TYPE_VIDEO || group.length == 0) continue
+        // 正常情况下视频轨一定被选中；个别容器第一轮 onTracksChanged 还没打上选中标记，
+        // 此时第一条视频轨就是即将播放的那条（本应用不会主动禁用视频轨）。
+        val selectedIndex = (0 until group.length).firstOrNull(group::isTrackSelected) ?: 0
+        val format = group.getTrackFormat(selectedIndex)
+        return displayAspectRatio(
+            width = format.width,
+            height = format.height,
+            pixelWidthHeightRatio = format.pixelWidthHeightRatio,
+            rotationDegrees = format.rotationDegrees,
+        )
+    }
+    return null
+}
+
+private fun Tracks.hasVideoTrack(): Boolean = groups.any { it.type == C.TRACK_TYPE_VIDEO }
 
 /**
  * 进度条位置轮询间隔。
@@ -346,13 +400,16 @@ fun PlayerScreen(
     var orientationMode by remember { mutableStateOf(OrientationMode.FOLLOW) }
 
     /**
-     * 画面「遮黑幕」的两个开关，用来消掉进页那一瞬的满屏闪动（详见 [VideoSurface] 上方的说明）。
+     * 当前源是否可以把视频画面交给用户看。
      *
-     * - [videoSized]：播放器已经报出了视频的真实宽高；
-     * - [surfaceRevealed]：宽高带来的重新测量已经落到画面上，黑幕可以撤了。
+     * Surface 会先与播放器断开，等显示比例和布局都确定后才重新绑定；黑幕只覆盖这段
+     * 初始化过程，不再用固定延时猜测 Surface 何时就绪。
      */
-    var videoSized by remember { mutableStateOf(false) }
     var surfaceRevealed by remember { mutableStateOf(false) }
+    /** 当前源是否应在首帧就绪后自动起播；退到后台或用户暂停会取消这次自动起播。 */
+    var autoStartPending by remember { mutableStateOf(true) }
+    /** 视频初始化/解码失败时的可读错误；非 null 时保持黑色画面并显示提示。 */
+    var startupError by remember { mutableStateOf<String?>(null) }
 
     /**
      * 窄屏走紧凑控件（见 [COMPACT_WIDTH_DP]）。
@@ -426,8 +483,19 @@ fun PlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, solidPlayer) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
             val player = solidPlayer.player
+            if (event == Lifecycle.Event.ON_RESUME) {
+                // 只补「进页时尚未 RESUMED」这一条路径。ON_STOP 会清掉 autoStartPending，
+                // 所以从后台回来不会因为这里而自动恢复播放。
+                if (surfaceRevealed && autoStartPending) {
+                    autoStartPending = false
+                    solidPlayer.play()
+                }
+                return@LifecycleEventObserver
+            }
+            if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
+            // 首帧尚未就绪就退后台时，也要取消待自动起播；否则 Surface 在后台就绪会突然出声。
+            autoStartPending = false
             // playWhenReady 而不是 isPlaying：正在缓冲、还没出声时也要一并按停，
             // 否则缓冲一完成就会在后台自己响起来
             if (!player.playWhenReady) return@LifecycleEventObserver
@@ -477,13 +545,15 @@ fun PlayerScreen(
                 }
             }
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) videoSized = true
-            }
-
             override fun onTracksChanged(tracks: Tracks) {
                 // 每次轨道可用性变化（起播 / 换集 / 手动切轨）都重读一遍内嵌字幕轨列表。
                 subtitleTracks = solidPlayer.embeddedSubtitleTracks()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // 首帧尚未揭示时，通知栏/耳机/控制栏的显式暂停必须取消待自动播放；
+                // 反过来，门控期间用户主动点播放也表达了下述意图，就绪后应继续。
+                if (!surfaceRevealed) autoStartPending = playWhenReady
             }
         }
         player.addListener(listener)
@@ -491,15 +561,225 @@ fun PlayerScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    // ── 起播：播放器启动**不等**弹幕 ─────────────────────────────
+    // ── 视频 Surface 初始化：先定比例，再绑定输出 ─────────────────
+    //
+    // 初始比例未知时，PlayerView 的 SurfaceView 是 MATCH_PARENT。若直接绑定播放器，
+    // 首帧可能先在这个全屏 Surface 上渲染，随后比例重排才把它缩回正常大小。
+    //
+    // 这里先在无视频输出的情况下 prepare；拿到当前源的显示比例后，先让不可见的
+    // PlayerView 完成布局，再绑定 Surface。最终揭示必须同时等到：Surface 的真实尺寸
+    // 符合目标比例、首帧已渲染、下一次 preDraw 已发生。没有固定延时或强制揭示兜底。
+    DisposableEffect(state.uri, playerView) {
+        val uri = state.uri
+        val currentPlayerView = playerView
+        val player = solidPlayer.player
+
+        surfaceRevealed = false
+        autoStartPending = true
+        startupError = null
+        // PlayerView.setPlayer() 在 factory 里已经绑定过 Surface；准备新媒体前显式断开，
+        // 避免 Android 14+ 的 attachment 生命周期让隐藏 Surface 仍继续接收首帧。
+        (currentPlayerView?.videoSurfaceView as? SurfaceView)?.let(player::clearVideoSurfaceView)
+        currentPlayerView?.visibility = View.INVISIBLE
+
+        if (uri == null || currentPlayerView == null) {
+            onDispose { }
+        } else {
+            var active = true
+            var targetRatio: Float? = null
+            var ratioVersion = 0L
+            var surfaceAttached = false
+            var surfaceLayoutMatches = false
+            var surfaceSizeMatches = false
+            var firstFrameRendered = false
+            var revealScheduled = false
+            var reportedSurfaceWidth = 0
+            var reportedSurfaceHeight = 0
+
+            fun isCurrentSource(): Boolean = active &&
+                player.currentMediaItem?.localConfiguration?.uri?.toString() == uri
+
+            fun startPlaybackIfNeeded() {
+                if (!active || !autoStartPending ||
+                    !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                ) {
+                    return
+                }
+                autoStartPending = false
+                player.play()
+            }
+
+            fun failStartup() {
+                if (!active) return
+                active = false
+                autoStartPending = false
+                (currentPlayerView.videoSurfaceView as? SurfaceView)
+                    ?.let(player::clearVideoSurfaceView)
+                player.pause()
+                currentPlayerView.visibility = View.INVISIBLE
+                startupError = context.getString(R.string.player_error_video_unavailable)
+            }
+
+            fun maybeRevealSurface() {
+                if (!active || surfaceRevealed || revealScheduled ||
+                    !firstFrameRendered || !surfaceLayoutMatches || !surfaceSizeMatches
+                ) {
+                    return
+                }
+                val surface = currentPlayerView.videoSurfaceView ?: return
+                val expectedVersion = ratioVersion
+                revealScheduled = true
+                surface.doOnPreDraw {
+                    if (!active) return@doOnPreDraw
+                    if (expectedVersion != ratioVersion) {
+                        // 等 preDraw 期间比例又变了：旧放行作废，按新比例重新检查。
+                        revealScheduled = false
+                        maybeRevealSurface()
+                        return@doOnPreDraw
+                    }
+                    revealScheduled = false
+                    surfaceRevealed = true
+                    startPlaybackIfNeeded()
+                }
+            }
+
+            /**
+             * 不能只等 `onSurfaceSizeChanged`：比例变化后如果整数像素尺寸恰好不变，
+             * Android 不会再发一次回调。这里直接读 SurfaceHolder 的当前 frame，并和
+             * 已收到的回调尺寸一起作为同一份「真实 Surface 已就绪」判据。
+             */
+            fun refreshSurfaceSize() {
+                val ratio = targetRatio
+                val surface = currentPlayerView.videoSurfaceView as? SurfaceView
+                if (!surfaceAttached || ratio == null || surface == null) {
+                    surfaceSizeMatches = false
+                    return
+                }
+
+                val frame = runCatching { surface.holder.surfaceFrame }.getOrNull()
+                val holderSurfaceValid = runCatching { surface.holder.surface.isValid }
+                    .getOrDefault(false)
+                val holderMatches = holderSurfaceValid && frame != null &&
+                    frame.width() > 0 && frame.height() > 0 &&
+                    frame.width() == surface.width && frame.height() == surface.height &&
+                    matchesDisplayAspectRatio(frame.width(), frame.height(), ratio)
+                val reportedMatches = reportedSurfaceWidth > 0 && reportedSurfaceHeight > 0 &&
+                    reportedSurfaceWidth == surface.width &&
+                    reportedSurfaceHeight == surface.height &&
+                    matchesDisplayAspectRatio(
+                        reportedSurfaceWidth,
+                        reportedSurfaceHeight,
+                        ratio,
+                    )
+                surfaceSizeMatches = holderMatches || reportedMatches
+            }
+
+            fun updateSurfaceLayout() {
+                if (!active) return
+                val ratio = targetRatio
+                val surface = currentPlayerView.videoSurfaceView
+                surfaceLayoutMatches = ratio != null && surface != null && surface.isLaidOut &&
+                    matchesDisplayAspectRatio(surface.width, surface.height, ratio)
+
+                if (surfaceLayoutMatches && !surfaceAttached && surface is SurfaceView) {
+                    // 此时不可见布局已经采用正确比例；Surface 第一次接收视频就是这个尺寸。
+                    surfaceAttached = true
+                    currentPlayerView.visibility = View.VISIBLE
+                    player.setVideoSurfaceView(surface)
+                }
+                refreshSurfaceSize()
+                maybeRevealSurface()
+            }
+
+            fun prepareSurface(ratio: Float) {
+                if (!active || surfaceRevealed || startupError != null) return
+                val previous = targetRatio
+                if (previous == null || abs(previous - ratio) > 0.0001f) {
+                    targetRatio = ratio
+                    ratioVersion++
+                    surfaceSizeMatches = false
+                    surfaceLayoutMatches = false
+                    currentPlayerView
+                        .findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+                        .setAspectRatio(ratio)
+                }
+                updateSurfaceLayout()
+            }
+
+            val listener = object : Player.Listener {
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (!isCurrentSource()) return
+                    if (tracks.groups.isNotEmpty() && !tracks.hasVideoTrack()) {
+                        // 纯音频没有视频比例可等：保持黑色画面，但不能因此永远不起播。
+                        surfaceRevealed = true
+                        startPlaybackIfNeeded()
+                        return
+                    }
+                    tracks.selectedVideoAspectRatio()?.let(::prepareSurface)
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (!isCurrentSource()) return
+                    displayAspectRatio(
+                        width = videoSize.width,
+                        height = videoSize.height,
+                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+                        rotationDegrees = 0, // Media3 已在 VideoSize 内应用旋转
+                    )?.let(::prepareSurface)
+                }
+
+                override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                    if (!isCurrentSource()) return
+                    reportedSurfaceWidth = width
+                    reportedSurfaceHeight = height
+                    refreshSurfaceSize()
+                    maybeRevealSurface()
+                }
+
+                override fun onRenderedFirstFrame() {
+                    if (!isCurrentSource() || !surfaceAttached) return
+                    firstFrameRendered = true
+                    maybeRevealSurface()
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (!isCurrentSource()) return
+                    failStartup()
+                }
+            }
+
+            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                updateSurfaceLayout()
+            }
+            val startupTimeout = Runnable {
+                if (active && !surfaceRevealed) failStartup()
+            }
+            player.addListener(listener)
+            currentPlayerView.addOnLayoutChangeListener(layoutListener)
+            currentPlayerView.videoSurfaceView?.addOnLayoutChangeListener(layoutListener)
+            currentPlayerView.postDelayed(startupTimeout, SURFACE_STARTUP_TIMEOUT_MS)
+
+            onDispose {
+                active = false
+                currentPlayerView.removeCallbacks(startupTimeout)
+                player.removeListener(listener)
+                currentPlayerView.removeOnLayoutChangeListener(layoutListener)
+                currentPlayerView.videoSurfaceView?.removeOnLayoutChangeListener(layoutListener)
+            }
+        }
+    }
+
+    // ── 起播：先 prepare，首帧就绪后由上面的门控恢复播放 ──────────
     //
     // 标题 / 副标题一并塞进 MediaItem 的元数据：系统媒体控件上显示的就是它们
-    // （见 PlaybackMediaSession）。
-    LaunchedEffect(state.uri, state.startPositionMs) {
+    // （见 PlaybackMediaSession）。playerView 未创建前不加载，保证尺寸监听器先注册。
+    LaunchedEffect(state.uri, state.startPositionMs, playerView) {
         val uri = state.uri ?: return@LaunchedEffect
+        if (playerView == null) return@LaunchedEffect
         solidPlayer.setMedia(
             uri = Uri.parse(uri),
             startPositionMs = state.startPositionMs,
+            autoPlay = false,
             title = state.fileName,
             subtitle = episodeLabelText,
         )
@@ -508,28 +788,6 @@ fun PlayerScreen(
     // 通知上的两行文字跟着当前文件与集数走（「下一集」原地换源后要跟着换）
     LaunchedEffect(state.fileName, episodeLabelText) {
         mediaSession.updateMetadata(state.fileName, episodeLabelText.orEmpty())
-    }
-
-    // ── 撤掉遮画面的黑幕（消「进页一闪满屏」）─────────────────────
-    //
-    // 视频宽高到达时，`AspectRatioFrameLayout` 才把画面从「铺满整屏」调成真实比例，
-    // 而那次 `setAspectRatio` 只做 `requestLayout` —— 要等下一次窗口遍历才落到画面上。
-    // 立刻撤黑幕会露出中间那一两帧**被拉伸成满屏**的画面（就是用户看到的那一闪），
-    // 所以这里多等两个 vsync 再揭示。
-    LaunchedEffect(videoSized) {
-        if (!videoSized) return@LaunchedEffect
-        withFrameNanos { }
-        withFrameNanos { }
-        surfaceRevealed = true
-    }
-
-    // 兜底：万一某个文件始终报不出宽高（容器异常 / 只有音轨），黑幕不能永远盖着 ——
-    // 「拉伸着能看」总好过「全黑什么也看不见」。正常文件的宽高在几百毫秒内就到位，
-    // 走不到这条路径。
-    LaunchedEffect(state.uri) {
-        if (state.uri == null) return@LaunchedEffect
-        delay(SURFACE_REVEAL_TIMEOUT_MS)
-        surfaceRevealed = true
     }
 
     // 进度与缓冲位置轮询（拖动期间让位给手指）
@@ -688,19 +946,24 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // 黑幕：视频宽高就绪前盖住画面。
-            //
-            // 为什么需要它：`PlayerView` 内部的 `AspectRatioFrameLayout` 在拿到视频宽高之前
-            // `aspectRatio = 0`，此时它的测量结果就是**父容器的整块尺寸** —— 于是首帧被拉伸成
-            // 满屏（竖屏手机上是一条被拉长的 16:9），下一次遍历拿到真实比例后才缩回正常大小。
-            // 表现就是用户说的「从全屏大小突然闪到正常大小」。
-            //
-            // 用一层不透明的黑 `Box` 而不是把 `PlayerView` 设成 INVISIBLE：SurfaceView 一旦
-            // 不可见，它自己的 surface 会被销毁，PlayerView 的首帧回调就无从谈起；
-            // 而「普通 View 画在 SurfaceView 之上」是本页既有的事实（弹幕层就是这么叠上去的）。
+            // 初始化期间最后一道黑色遮挡。真正的防拉伸由上面的启动门控保证：
+            // 先断开视频输出、按比例完成不可见布局，再绑定 Surface；这里只负责把
+            // 「Surface 已绑定，但真实尺寸/首帧/preDraw 尚未全部就绪」的空档盖住。
             // 这一层没有任何指针输入修饰符，不参与命中测试，不会挡住下面的手势层。
             if (!surfaceRevealed) {
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            }
+
+            // 视频初始化超时 / 解码失败时只显示这句话，保持黑色底，绝不强行揭示视频。
+            startupError?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp),
+                )
             }
 
             // 手势层：单击切控制层 / 双击播放暂停 / 横滑调进度 / 长按临时加速。

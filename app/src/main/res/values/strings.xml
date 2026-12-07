@@ -217,6 +217,7 @@
     <string name="player_error_media_not_found">找不到该媒体记录</string>
     <string name="player_error_auth_failed">AppId 或 AppSecret 有误，请前往设置检查</string>
     <string name="player_error_load_failed">拉取弹幕失败：%1$s，已按无弹幕播放</string>
+    <string name="player_error_video_unavailable">无法初始化这个视频，请返回后重试</string>
 
     <!-- 系统媒体通知 -->
     <string name="player_notif_channel_name">播放控制</string>

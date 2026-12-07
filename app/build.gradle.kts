@@ -25,8 +25,8 @@ android {
         applicationId = "com.solidplayer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 21
-        versionName = "0.5.10"
+        versionCode = 25
+        versionName = "0.5.14"
     }
 
     buildFeatures {
