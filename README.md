@@ -97,7 +97,7 @@ solidplayer/
     └── danmaku/    # :core:danmaku  解析、轨道分配、Canvas 渲染（无 Compose）
 ```
 
-更多设计细节见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+更多设计细节见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，每个版本的变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 构建
 
