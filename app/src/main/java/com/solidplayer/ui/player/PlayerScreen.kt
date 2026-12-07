@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,7 +48,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -867,13 +867,13 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .background(color = Color(0x99000000), shape = RoundedCornerShape(8.dp))
+                        .background(color = Color(0x99000000), shape = MaterialTheme.shapes.small)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     Text(
                         text = "${formatSpeed(LONG_PRESS_SPEED)} 加速中",
+                        style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
-                        fontSize = 13.sp,
                     )
                 }
             }
@@ -885,19 +885,19 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .background(color = Color(0xCC000000), shape = RoundedCornerShape(8.dp))
+                        .background(color = Color(0xCC000000), shape = MaterialTheme.shapes.small)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = "${formatTime(preview.positionMs)} / ${formatTime(durationMs)}",
+                            style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
-                            fontSize = 15.sp,
                         )
                         Text(
                             text = formatDelta(preview.deltaMs),
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (preview.deltaMs >= 0L) SeekForward else SeekBackward,
-                            fontSize = 12.sp,
                         )
                     }
                 }
@@ -979,7 +979,7 @@ private fun OverlayBanner(
 
     Row(
         modifier = modifier
-            .background(color = Color(0x99000000), shape = RoundedCornerShape(6.dp))
+            .background(color = Color(0x99000000), shape = MaterialTheme.shapes.small)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -999,8 +999,8 @@ private fun OverlayBanner(
 /**
  * 顶部：返回、标题与弹幕状态、重新拉取。
  *
- * 竖屏（[compact]）整体收紧一档：图标 44dp、标题 13sp、副标题 10sp。
- * 竖屏下这两行文字要和右侧按钮抢宽度，字号不收会把标题挤成省略号。
+ * 竖屏（[compact]）只把图标按钮收紧到 44dp；两行文字走 type scale（`titleSmall` / `bodySmall`），
+ * 不再为紧凑态另设一套字号。
  *
  * 挖孔内边距加在**渐变的后面**：背景铺满刘海区（否则顶部会缺一条渐变），只把内容推进安全区。
  * 横屏时挖孔在左右两侧，同一行代码顺带把返回按钮从刘海下面挪出来。
@@ -1035,15 +1035,15 @@ private fun PlayerTopBar(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = fileName,
+                style = MaterialTheme.typography.titleSmall,
                 color = Color.White,
-                fontSize = if (compact) 13.sp else 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
                 color = Color(0xB3FFFFFF),
-                fontSize = if (compact) 10.sp else 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1123,19 +1123,19 @@ private fun PlayerBottomBar(
         ) {
             Text(
                 text = formatTime(shownPositionMs),
+                style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
-                fontSize = if (compact) 11.sp else 12.sp,
             )
             Text(
                 text = " / ${formatTime(durationMs)}",
+                style = MaterialTheme.typography.bodySmall,
                 color = Color(0xB3FFFFFF),
-                fontSize = if (compact) 11.sp else 12.sp,
             )
             Spacer(Modifier.width(12.dp))
             Text(
                 text = episodeLabel.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
                 color = Color(0xB3FFFFFF),
-                fontSize = if (compact) 11.sp else 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1421,16 +1421,25 @@ private fun SubtitleTrackButton(
 ) {
     // 有任一条轨道被选中 → 认为字幕是「开」的，用亮白；否则用暗白
     val active = tracks.any { it.selected }
+    // 选中态用勾选图标表示（M3 菜单的惯例），不再靠文字变色
+    val check: @Composable () -> Unit = {
+        Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = null,
+            tint = Overlay.Accent,
+        )
+    }
     Box {
         TextButton(
             onClick = { onExpandedChange(true) },
             contentPadding = toggleContentPadding(compact),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
         ) {
             // 参考图里「字幕」是纯文字、不带图标
             Text(
                 text = "字幕",
+                style = toggleTextStyle(compact),
                 color = if (active) Color.White else Color(0x99FFFFFF),
-                fontSize = if (compact) 12.sp else 13.sp,
             )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
@@ -1443,16 +1452,8 @@ private fun SubtitleTrackButton(
             } else {
                 tracks.forEach { track ->
                     DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = track.label,
-                                color = if (track.selected) {
-                                    Overlay.Accent
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        },
+                        text = { Text(track.label) },
+                        trailingIcon = if (track.selected) check else null,
                         onClick = {
                             onTrackSelected(track.indexInGroup)
                             onExpandedChange(false)
@@ -1462,6 +1463,7 @@ private fun SubtitleTrackButton(
                 HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text("关闭字幕") },
+                    trailingIcon = if (active) null else check,
                     onClick = {
                         onSubtitleOff()
                         onExpandedChange(false)
@@ -1483,6 +1485,7 @@ private fun NextEpisodeButton(
         onClick = onClick,
         enabled = enabled,
         contentPadding = toggleContentPadding(compact),
+        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
     ) {
         Icon(
             imageVector = Icons.Filled.SkipNext,
@@ -1493,8 +1496,8 @@ private fun NextEpisodeButton(
         Spacer(Modifier.width(if (compact) 2.dp else 4.dp))
         Text(
             text = "下一集",
+            style = toggleTextStyle(compact),
             color = if (enabled) Color.White else Color(0x59FFFFFF),
-            fontSize = if (compact) 12.sp else 13.sp,
         )
     }
 }
@@ -1511,26 +1514,29 @@ private fun SpeedButton(
         TextButton(
             onClick = { onExpandedChange(true) },
             contentPadding = toggleContentPadding(compact),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
         ) {
-            // 参考图里「倍速」是纯文字；当前倍速在展开菜单里高亮显示
+            // 参考图里「倍速」是纯文字；当前倍速在展开菜单里用勾选标出
             Text(
                 text = "倍速",
+                style = toggleTextStyle(compact),
                 color = Color.White,
-                fontSize = if (compact) 12.sp else 13.sp,
             )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
             SPEED_OPTIONS.forEach { option ->
                 DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = formatSpeed(option),
-                            color = if (option == speed) {
-                                Overlay.Accent
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
+                    text = { Text(formatSpeed(option)) },
+                    trailingIcon = if (option == speed) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = Overlay.Accent,
+                            )
+                        }
+                    } else {
+                        null
                     },
                     onClick = {
                         onSelected(option)
@@ -1548,6 +1554,15 @@ private fun toggleContentPadding(compact: Boolean): PaddingValues = if (compact)
 } else {
     ButtonDefaults.TextButtonContentPadding
 }
+
+/**
+ * 底栏文字按钮的字样：紧凑态 12sp、非紧凑 14sp，都取自 type scale（labelMedium / labelLarge）。
+ *
+ * 之前是写死的 `12.sp` / `13.sp`；现在字重、行高、字距都跟着体系走，只留「紧凑态小一号」这一条取舍。
+ */
+@Composable
+private fun toggleTextStyle(compact: Boolean) =
+    if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
 
 /**
  * 播放设置面板（**右侧滑出**）：弹幕与字幕两块。
@@ -1635,12 +1650,12 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("弹幕与字幕", color = Overlay.Label, fontSize = 15.sp)
+                    Text("弹幕与字幕", style = MaterialTheme.typography.titleSmall, color = Overlay.Label)
                     TextButton(
                         onClick = onReset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
                     ) {
-                        Text("重置", fontSize = 13.sp)
+                        Text("重置")
                     }
                 }
 
@@ -1685,8 +1700,8 @@ private fun PlaySettingsPanel(
                 Text(
                     text = "弹幕只铺在画面上部这块区域里。调小它 → 可用轨道变少 → " +
                         "挤不进来的弹幕会被丢掉，是把「弹幕太密、挡画面」压下去最直接的一项。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
 
                 LabeledSlider(
@@ -1701,8 +1716,8 @@ private fun PlaySettingsPanel(
 
                 Text(
                     text = "滚动时长越长，弹幕飘得越慢、同屏条数越多。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
 
                 LabeledSlider(
@@ -1720,8 +1735,8 @@ private fun PlaySettingsPanel(
                 )
                 Text(
                     text = "黑边是白色弹幕落在亮背景上时的兜底；拖到最左（实心）就只剩文字本身。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
 
                 SectionDivider()
@@ -1732,11 +1747,11 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("时轴偏移", color = Overlay.Label, fontSize = 13.sp)
+                    Text("时轴偏移", style = MaterialTheme.typography.bodyMedium, color = Overlay.Label)
                     Text(
                         text = formatOffset(offsetMs),
+                        style = MaterialTheme.typography.labelLarge,
                         color = Overlay.Accent,
-                        fontSize = 13.sp,
                     )
                 }
                 Row(
@@ -1748,21 +1763,21 @@ private fun PlaySettingsPanel(
                         onClick = { onNudgeOffset(-OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) { Text("−0.5s", fontSize = 12.sp) }
+                    ) { Text("−0.5s") }
                     Button(
                         onClick = { onNudgeOffset(OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 4.dp),
-                    ) { Text("+0.5s", fontSize = 12.sp) }
+                    ) { Text("+0.5s") }
                     TextButton(
                         onClick = onResetOffset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
-                    ) { Text("归零", fontSize = 12.sp) }
+                    ) { Text("归零") }
                 }
                 Text(
                     text = "偏移量按集保存，下次打开自动生效。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
 
                 SectionDivider()
@@ -1788,12 +1803,12 @@ private fun PlaySettingsPanel(
                         onClick = { onApplyBlockRules(rulesDraft) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("应用屏蔽词", fontSize = 13.sp)
+                        Text("应用屏蔽词")
                     }
                     TextButton(
                         onClick = onReset,
                         colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
-                    ) { Text("恢复默认", fontSize = 12.sp) }
+                    ) { Text("恢复默认") }
                 }
 
                 Text(
@@ -1802,8 +1817,8 @@ private fun PlaySettingsPanel(
                     } else {
                         "普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。"
                     },
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
 
                 SectionDivider()
@@ -1828,11 +1843,11 @@ private fun PlaySettingsPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("描边", color = Overlay.Label, fontSize = 13.sp)
+                        Text("描边", style = MaterialTheme.typography.bodyMedium, color = Overlay.Label)
                         Text(
                             text = if (subtitlePrefs.outlineEnabled) "细黑边" else "关（纯白字）",
+                            style = MaterialTheme.typography.bodySmall,
                             color = Overlay.Hint,
-                            fontSize = 11.sp,
                         )
                     }
                     Switch(
@@ -1846,8 +1861,8 @@ private fun PlaySettingsPanel(
                 Text(
                     text = "字幕固定为白字、无黑底方块（不再跟随字幕文件自带的样式）；" +
                         "描边的粗细由播放器内置字幕层决定，这里只能选有没有。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
-                    fontSize = 11.sp,
                 )
             }
         }
@@ -1866,13 +1881,13 @@ private fun SectionDivider() {
     )
 }
 
-/** 面板内的分组标题（「弹幕」/「字幕」）。 */
+/** 面板内的分组标题（「弹幕」/「字幕」）：M3 的分组标题样式 = titleSmall + 强调色。 */
 @Composable
 private fun SectionTitle(text: String) {
     Text(
         text = text,
-        color = Overlay.Label,
-        fontSize = 12.sp,
+        style = MaterialTheme.typography.titleSmall,
+        color = Overlay.Accent,
         modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
     )
 }
@@ -1898,8 +1913,12 @@ private fun LabeledSlider(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, color = Overlay.Label, fontSize = 13.sp)
-            Text(text = valueText, color = Overlay.Accent, fontSize = 13.sp)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = Overlay.Label)
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelLarge,
+                color = Overlay.Accent,
+            )
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),

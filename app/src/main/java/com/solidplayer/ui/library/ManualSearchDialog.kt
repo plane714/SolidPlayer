@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -26,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solidplayer.core.data.network.dto.SearchEpisodeDetails
@@ -65,6 +68,9 @@ internal fun ManualSearchDialog(
                         label = { Text("作品名") },
                         singleLine = true,
                         enabled = !dialog.searching,
+                        // 软键盘的「搜索」键直接触发搜索，不必再伸手去点按钮
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.size(8.dp))
@@ -87,14 +93,14 @@ internal fun ManualSearchDialog(
                 }
 
                 if (dialog.animes.isNotEmpty()) {
-                    Column(
+                    // 结果列表用 LazyColumn：弹窗高度有限，候选多时内部滚动，
+                    // 并且只组合看得见的那几行（之前是 Column + verticalScroll，全量组合）
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            // 弹窗高度有限：候选多时内部滚动，避免把按钮挤出屏幕
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .heightIn(max = 320.dp),
                     ) {
-                        dialog.animes.forEach { anime ->
+                        items(items = dialog.animes, key = { it.animeId }) { anime ->
                             AnimeResultRow(
                                 anime = anime,
                                 expanded = dialog.expandedAnimeId == anime.animeId,
@@ -106,6 +112,7 @@ internal fun ManualSearchDialog(
                 }
             }
         },
+        // M3 的 AlertDialog 要求必须有 confirmButton（只有一个动作时也放它）
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
         },

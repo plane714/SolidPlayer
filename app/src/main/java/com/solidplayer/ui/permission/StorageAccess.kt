@@ -10,8 +10,8 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,11 +20,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,8 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -141,60 +148,80 @@ fun StorageAccessGate(content: @Composable () -> Unit) {
     )
 }
 
-/** 图三那张授权页的翻版：标题 + 一个开关行 + 一段说明。 */
+/**
+ * 授权引导页：图标 + 标题 + 说明 + 主按钮。
+ *
+ * 早先是一张「标题 + 开关」的卡片。那个开关**永远是关的、点了也不会变** ——
+ * 它只是借了开关的样子骗用户去点整张卡片，是个误导性控件。M3 的做法是：
+ * 唯一的动作就是底部那个主按钮，说明文字只负责把「为什么需要、我们不会做什么」讲清楚。
+ *
+ * 仍然不走 Scaffold（这是唯一一个全屏页，edge-to-edge 下没人替它躲系统栏，自己让开）。
+ */
 @Composable
 private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            // 这是唯一一个不走 Scaffold 的全屏页，edge-to-edge 下没人替它躲系统栏，
-            // 必须自己让开（含状态栏/导航栏/刘海）。
             .safeDrawingPadding()
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
-        Text(
-            text = if (allFilesAccess) "所有文件访问权限" else "存储访问权限",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-
-        Spacer(modifier = Modifier.size(20.dp))
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onGrant)
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (allFilesAccess) "授予管理所有文件的权限" else "授予读取本地视频的权限",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = false,
-                    onCheckedChange = null,
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(72.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (allFilesAccess) {
+                        Icons.Filled.FolderOpen
+                    } else {
+                        Icons.Filled.VideoLibrary
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(36.dp),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.size(24.dp))
+
+        Text(
+            text = if (allFilesAccess) "所有文件访问权限" else "存储访问权限",
+            style = MaterialTheme.typography.headlineSmall,
+        )
+
+        Spacer(modifier = Modifier.size(12.dp))
 
         Text(
             text = if (allFilesAccess) {
                 "同意此授权意味着您允许该应用访问、读取、修改、删除此设备或任何已连接存储设备上" +
-                    "公共存储空间的所有文件。\n\n" +
-                    "solidplayer 只用它来发现本机视频并读取弹幕与字幕文件，不会上传或修改您的任何文件。\n\n" +
-                    "该权限需要您在本机系统设置里手动打开。"
+                    "公共存储空间的所有文件。"
             } else {
-                "授予读取本地视频后，应用才能扫描出手机里含视频的文件夹。\n\n" +
-                    "solidplayer 只用它来发现本机视频，不会上传或修改您的任何文件。"
+                "授予读取本地视频后，应用才能扫描出手机里含视频的文件夹。"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Spacer(modifier = Modifier.size(16.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PermissionPoint(
+                icon = Icons.Filled.Check,
+                tint = MaterialTheme.colorScheme.primary,
+                text = if (allFilesAccess) {
+                    "只用它来发现本机视频并读取弹幕与字幕文件"
+                } else {
+                    "只用它来发现本机视频"
+                },
+            )
+            PermissionPoint(
+                icon = Icons.Filled.Close,
+                tint = MaterialTheme.colorScheme.error,
+                text = "不会上传或修改您的任何文件",
+            )
+        }
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -212,7 +239,25 @@ private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth(),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** 说明里的一条要点：图标 + 一句话。 */
+@Composable
+private fun PermissionPoint(icon: ImageVector, tint: Color, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.size(12.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
         )
     }
 }

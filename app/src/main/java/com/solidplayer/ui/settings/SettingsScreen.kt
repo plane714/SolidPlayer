@@ -15,21 +15,34 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -48,6 +61,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -285,30 +300,42 @@ private fun SettingsRoot(
     onOpenCache: () -> Unit,
     onOpenThumbnailCache: () -> Unit,
 ) {
-    SettingsMenuGroup {
+    SettingsGroup(title = "播放与外观") {
         SettingsMenuItem(
+            icon = Icons.Filled.Palette,
             title = "外观",
             subtitle = appearanceSummary(state.themePrefs),
             onClick = onOpenAppearance,
         )
+        SettingsDivider()
         SettingsMenuItem(
+            icon = Icons.Filled.Subtitles,
             title = "字幕",
             subtitle = "默认字幕语言：${state.subtitlePrefs.defaultLanguage.displayName}",
             onClick = onOpenSubtitle,
         )
+        SettingsDivider()
         SettingsMenuItem(
+            icon = Icons.AutoMirrored.Filled.Comment,
             title = "弹幕",
-            subtitle = if (state.danmakuPrefs.enabled) "已开启 · 透明度 ${state.danmakuPrefs.alphaPercent}%" else "已关闭",
+            subtitle = if (state.danmakuPrefs.enabled) {
+                "已开启 · 透明度 ${state.danmakuPrefs.alphaPercent}%"
+            } else {
+                "已关闭"
+            },
             onClick = onOpenDanmaku,
         )
     }
-    SettingsMenuGroup {
+    SettingsGroup(title = "凭据与缓存") {
         SettingsMenuItem(
+            icon = Icons.Filled.Key,
             title = "弹弹play 凭据",
             subtitle = if (state.configured) "已配置" else "未配置（无法识别 / 拉取弹幕）",
             onClick = onOpenCredentials,
         )
+        SettingsDivider()
         SettingsMenuItem(
+            icon = Icons.Filled.CloudDownload,
             title = "弹幕缓存",
             subtitle = if (state.cacheStats.isEmpty) {
                 "暂无缓存"
@@ -317,7 +344,9 @@ private fun SettingsRoot(
             },
             onClick = onOpenCache,
         )
+        SettingsDivider()
         SettingsMenuItem(
+            icon = Icons.Filled.Image,
             title = "缩略图缓存",
             subtitle = if (state.thumbnailStats.isEmpty) {
                 "暂无缓存"
@@ -329,40 +358,59 @@ private fun SettingsRoot(
     }
 }
 
+/** 一组菜单：M3 的分组标题（titleSmall + primary）+ 一张卡片容器。 */
 @Composable
-private fun SettingsMenuGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth()) { content() }
+private fun SettingsGroup(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 16.dp),
+        )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) { content() }
+        }
     }
+}
+
+/** 组内的分隔线：内缩到图标之后（M3 inset divider），不给最后一项加。 */
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
 }
 
 @Composable
 private fun SettingsMenuItem(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(subtitle) },
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        },
+        trailingContent = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        // 容器色让给外层的卡片，否则卡片里会再套一层 surface
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(onClick = onClick),
+    )
 }
 
 // ── 二级：外观 ────────────────────────────────────────────────────
@@ -529,7 +577,7 @@ private fun RadioOptionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        androidx.compose.material3.RadioButton(selected = selected, onClick = onClick)
+        RadioButton(selected = selected, onClick = onClick)
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -762,7 +810,12 @@ private fun CredentialsSection(
 
     VerifyResultText(state.verifyResult)
 
-    TextButton(onClick = onAskClear, enabled = state.configured) {
+    // 破坏性动作：文字用 error 色，别让它和「保存」看起来是同一类按钮
+    TextButton(
+        onClick = onAskClear,
+        enabled = state.configured,
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+    ) {
         Text("清除凭据")
     }
 
@@ -917,10 +970,19 @@ private fun StatusCard(configured: Boolean, applyUrl: String, onApply: () -> Uni
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = if (configured) "状态：已配置" else "状态：未配置",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (configured) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                )
+                Text(
+                    text = if (configured) "状态：已配置" else "状态：未配置",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
             Text(
                 text = if (configured) {
                     "文件识别与弹幕拉取已可用。"
@@ -941,24 +1003,44 @@ private fun StatusCard(configured: Boolean, applyUrl: String, onApply: () -> Uni
 private fun VerifyResultText(result: VerifyResult?) {
     when (result) {
         null -> Unit
-        is VerifyResult.Ok -> Text(
-            text = "✓ 连接成功，凭据可用",
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        is VerifyResult.Ok -> Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "连接成功，凭据可用",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
 
-        is VerifyResult.Error -> Text(
-            text = "✗ ${result.message}",
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        is VerifyResult.Error -> Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                text = result.message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }
 
 /** 设置页里的分组分隔线。 */
 @Composable
 private fun SectionDivider() {
-    androidx.compose.material3.HorizontalDivider()
+    HorizontalDivider()
 }
 
 /**

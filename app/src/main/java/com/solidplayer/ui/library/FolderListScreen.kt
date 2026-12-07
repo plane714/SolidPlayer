@@ -3,10 +3,12 @@ package com.solidplayer.ui.library
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,19 +16,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,10 +45,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,11 +75,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastFirstOrNull
@@ -376,6 +382,9 @@ private fun FolderRow(
     val dragging = reorder.draggedKey == path
     // 见上面「手势块里的普通值必须从 State 里现读」：index 会随重排变，块却不会重启
     val latestIndex = rememberUpdatedState(index)
+    // 按压反馈（ripple）的来源。手势是自己实现的，没有 clickable 那一套，
+    // 所以由手势块手动往里发 Press / Release / Cancel（见下）。
+    val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
@@ -385,13 +394,24 @@ private fun FolderRow(
             .pointerInput(path) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val pressed = PressInteraction.Press(down.position)
+                    // 用 tryEmit 而不是 emit：手势块是受限的挂起作用域（AwaitPointerEventScope），
+                    // 在里面只能调它自己的成员 / 扩展挂起函数，别的接收者的挂起成员一律不行。
+                    // tryEmit 是普通函数；底层是无界 SharedFlow，事件不会丢。
+                    interactionSource.tryEmit(pressed)
                     when (val intent = awaitPressIntent(down.id)) {
                         // 单击：进目录
-                        PressIntent.Tap -> onOpen(path)
+                        PressIntent.Tap -> {
+                            interactionSource.tryEmit(PressInteraction.Release(pressed))
+                            onOpen(path)
+                        }
 
                         // 长按成立：震动 → 浮起跟手 → 松手落位；
                         // **一次都没换过位**才弹回原来的「置顶 / 取消置顶」菜单
                         is PressIntent.Hold -> {
+                            // 长按一成立就把 ripple 收掉：接下来是「浮起 + 拖拽」，
+                            // 再让一圈水波跟着手指停在那儿没有意义
+                            interactionSource.tryEmit(PressInteraction.Release(pressed))
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onBegin(latestIndex.value, intent.change.position.y, size.height.toFloat())
                             val endedWithUp = try {
@@ -415,10 +435,11 @@ private fun FolderRow(
                         }
 
                         // 事件归了别人（例如下滑滚动列表），这里什么都不做
-                        PressIntent.Cancelled -> Unit
+                        PressIntent.Cancelled -> interactionSource.tryEmit(PressInteraction.Cancel(pressed))
                     }
                 }
             }
+            .indication(interactionSource, ripple())
             // 手势自己实现了，进目录这条路要显式给无障碍留一个入口
             .semantics { onClick { onOpen(path); true } },
     ) {
@@ -432,8 +453,8 @@ private fun FolderRow(
                     if (dragging) {
                         Modifier
                             .graphicsLayer { translationY = reorder.offsetY }
-                            .shadow(4.dp, RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                            .shadow(4.dp, MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
                     } else {
                         Modifier
                     },
@@ -441,11 +462,18 @@ private fun FolderRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.size(56.dp)) {
+            // 角标：M3 的 BadgedBox + Badge（容器 error / 内容 onError，由主题给）。
+            BadgedBox(
+                badge = {
+                    if (summary.newCount > 0) {
+                        Badge { Text(if (summary.newCount > 99) "99+" else summary.newCount.toString()) }
+                    }
+                },
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)),
+                        .size(56.dp)
+                        .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -453,14 +481,6 @@ private fun FolderRow(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(30.dp),
-                    )
-                }
-                if (summary.newCount > 0) {
-                    CountBadge(
-                        count = summary.newCount,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 8.dp, y = (-8).dp),
                     )
                 }
             }
@@ -512,25 +532,6 @@ private fun FolderRow(
 }
 
 @Composable
-private fun CountBadge(count: Int, modifier: Modifier = Modifier) {
-    // 角标是「有新内容」的信号：容器用 error、内容用 onError（与 M3 Badge 的角色一致）。
-    // 早先写死一个正红 `#E53935`，换主题 / 开动态取色后它和整套配色是脱节的。
-    Box(
-        modifier = modifier
-            .background(MaterialTheme.colorScheme.error, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = if (count > 99) "99+" else count.toString(),
-            color = MaterialTheme.colorScheme.onError,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
 private fun SummaryBar(folders: Int, videos: Int, newCount: Int) {
     Row(
         modifier = Modifier
@@ -554,19 +555,52 @@ private fun SummaryBar(folders: Int, videos: Int, newCount: Int) {
     }
 }
 
+/**
+ * 「还没配凭据」的提示卡：图标 + 一句话 + 「去设置」。
+ *
+ * 早先是一整条通栏的 errorContainer 色块（整条可点）。M3 的做法是**卡片**：
+ * 容器色 + 图标 + 主/次两级文字 + 一个明确的操作按钮，不再让「整条都能点」承担全部交互。
+ */
 @Composable
 private fun CredentialBanner(onClick: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.errorContainer,
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        Text(
-            text = "尚未配置弹弹play 凭据，点击前往设置（本地扫描与播放不受影响）",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Key,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "尚未配置弹弹play 凭据",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = "本地扫描与播放不受影响",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            TextButton(
+                onClick = onClick,
+                // 默认的 primary 落在 errorContainer 上对比度不够
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+            ) {
+                Text("去设置")
+            }
+        }
     }
 }
 
@@ -578,13 +612,30 @@ private fun CredentialBanner(onClick: () -> Unit) {
  */
 @Composable
 private fun DegradedBanner() {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "当前系统不允许遍历目录（Android 10 的分区存储限制），只能列出系统媒体库已索引的视频，" +
-                "结果可能不全。",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "当前系统不允许遍历目录（Android 10 的分区存储限制），只能列出系统媒体库已索引的视频，" +
+                    "结果可能不全。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 

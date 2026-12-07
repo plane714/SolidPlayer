@@ -2770,3 +2770,62 @@ API ≤ 28 删共享目录文件仍走 `java.io.File`，只有 READ 删不掉；
 - 新增依赖：无（`@material/material-color-utilities` 只在仓库外跑脚本时用）。
 - 真机验证待做：浅色 / 深色 / 跟随系统切换、动态取色开关、播放页面板与菜单的配色、角标颜色。
 
+---
+
+## 35. 组件替换（P1）：ListItem / Badge / 卡片横幅 / 按压反馈 / 弹窗收敛（2026-12-07）
+
+### 35.1 需求
+
+> 主题基座（P0）做完了，接着做 P1：把手搓的组件换成 M3 的对应物，并修掉几处交互上的毛病。
+
+### 35.2 问题
+
+| 现象 | 根因 |
+|---|---|
+| 设置一级菜单像一张自绘的表 | `Row + Column` 手搓，没有前置图标、没有分组标题、没有分隔线 |
+| 角标是 `Box + Text` 拼的 | 没用 `Badge` / `BadgedBox`；字号、圆角、内边距各写一遍 |
+| 首页两条横幅是通栏色块 | 整条可点、没有图标、没有明确的操作按钮 |
+| 文件夹行按下去没有任何反馈 | 手势是自研的（`awaitPressIntent`），没有 `clickable` 的 ripple |
+| 授权页有个假开关 | `Switch(checked = false, onCheckedChange = null)` 永远是关的，只为骗用户去点整张卡片 |
+| 识别弹窗的「取消」位塞了三个按钮 | 不符合 M3「一个主动作 + 一个取消」；窄屏上挤成一团 |
+| 候选一多，弹窗按钮被挤出屏幕 | `Column + forEach`，不可滚动也不惰性 |
+| 播放页菜单的选中项只靠文字变色 | 没有勾选图标；菜单项文字颜色还要手动指定 |
+| 字号 / 圆角散落各处 | 9~15sp、3~14dp 硬编码，没有走 type / shape scale |
+
+### 35.3 落地
+
+| 位置 | 改动 |
+|---|---|
+| `SettingsScreen` | 一级菜单换 `ListItem`（前置图标 + `KeyboardArrowRight`），两组各带 M3 分组标题（`titleSmall` + primary）与内缩分隔线（`start = 56.dp`）；状态卡、「测试连接」结果加图标；「清除凭据」用 error 色 |
+| `FolderListScreen` | 文件夹图标包进 `BadgedBox` + `Badge`；两条横幅改成 `Card`（图标 + 主/次文字 + `TextButton`）；行加 `indication(interactionSource, ripple())` |
+| `FolderDetailScreen` | NEW 与字幕格式标签换 `Badge`；缩略图圆角走 `shapes.small`；溢出菜单去掉 `episodeId=…` 调试信息（`matchLabel` 一并删掉） |
+| `IdentifyDialogs` | 「手动搜索」「按此名字」挪进内容区（两个 `OutlinedButton`），对话框只留「自动识别」+「取消」；候选列表改 `LazyColumn`（`heightIn(max = 320.dp)`），第一条用 `Badge` 标「推荐」 |
+| `ManualSearchDialog` | 结果改 `LazyColumn`；搜索框加 `imeAction = Search` + `KeyboardActions` |
+| `StorageAccess` | 授权页重做：圆形图标 + 标题 + 说明 + 两条要点（✓ / ✗）+ 主按钮，假开关删除 |
+| `PlayerScreen` | 字幕 / 倍速菜单加 `trailingIcon` 勾选；底栏三个文字按钮 `defaultMinSize(minHeight = 48.dp)`；顶栏、底栏、浮层、面板字号全部换成 `typography.*`；圆角换 `shapes.*` |
+
+### 35.4 取舍
+
+- **文件夹行仍然不用 `ListItem`**：P8 起的结论没变 —— 一次全机扫描出上百个文件夹，每行多几个节点直接落在滑动帧率上。
+  这次只把它的**反馈**补上（ripple），结构不动。
+- **ripple 用 `tryEmit` 而不是 `emit`**：手势块是受限的挂起作用域（`AwaitPointerEventScope`），
+  在里面调别的接收者的挂起成员会被编译器拒绝。`tryEmit` 是普通函数，底层是无界 `SharedFlow`，事件不会丢。
+  **手势判定本身一行没改**（单击 / 长按 / 拖拽仍由 `awaitPressIntent` 一处说了算）。
+- **长按一成立就把 ripple 收掉**：接下来是「浮起 + 拖拽」，再让一圈水波停在手指下面没有意义。
+- **只有「取消 / 关闭」的对话框仍然把它放在 `confirmButton`**：M3 的 `AlertDialog` 重载要求 `confirmButton` 非空，
+  没有「只有 dismissButton」的形态。
+- **调试信息直接删掉而不是挪到别处**：识别状态本来就有更直接的入口（顶栏计数「N 个待识别」+ 每行的「识别 / 手动匹配」），
+  候选弹窗里仍然保留 `episodeId`（选集时需要它消歧）。
+- **播放页文字按钮补 48dp 高度**：图标按钮靠 M3 的 `minimumInteractiveComponentSize` 已经有 48dp 触控区了，
+  `TextButton` 没有明确证据，所以直接写死 `defaultMinSize(minHeight = 48.dp)`；只加高度不改宽度，不影响底栏排版。
+- **圆角取值变了**：缩略图 6→8dp、角标 3→4dp、文件夹图标底板 14→12dp —— 统一到 shape scale 的必然结果。
+
+### 35.5 验证
+
+- `:app:testDebugUnitTest :app:assembleDebug --offline` → BUILD SUCCESSFUL
+- 改动面：`SettingsScreen`、`FolderListScreen`、`FolderDetailScreen`、`IdentifyDialogs`、`ManualSearchDialog`、
+  `StorageAccess`、`PlayerScreen`；`core` 三个模块与 DB 均未动。
+- 新增依赖：无。
+- 真机验证待做：文件夹行的按压反馈、授权页、识别弹窗在窄屏上的排版、播放页菜单的勾选与底栏一行是否排得下。
+
+

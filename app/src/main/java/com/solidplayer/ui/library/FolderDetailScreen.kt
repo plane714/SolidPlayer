@@ -15,17 +15,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,13 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.solidplayer.core.data.db.MatchType
 import com.solidplayer.core.data.db.MediaFileEntity
 import com.solidplayer.core.data.db.isNew
 import com.solidplayer.core.data.repository.VideoLibraryRepository
@@ -308,40 +304,37 @@ private fun VideoRow(
         Box(
             modifier = Modifier
                 .size(THUMB_WIDTH, THUMB_HEIGHT)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp)),
+                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small),
         ) {
             VideoThumbnail(
                 uri = video.uri,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(6.dp)),
+                    .clip(MaterialTheme.shapes.small),
                 contentDescription = video.displayName,
             )
 
             if (isNew) {
-                // NEW 角标：与首页数字角标同一套角色（error / onError），不再写死正红。
-                Text(
-                    text = "NEW",
-                    color = MaterialTheme.colorScheme.onError,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
+                // NEW 角标：M3 的 Badge（容器 error / 内容 onError，由主题给）
+                Badge(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(4.dp)
-                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(3.dp))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                )
+                        .padding(4.dp),
+                ) {
+                    Text("NEW")
+                }
             }
 
             if (video.durationMs > 0L) {
+                // 压在缩略图上的时长：白字 + 半透明黑底，不跟主题走（底是画面，不是应用背景）
                 Text(
                     text = formatDuration(video.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
-                    fontSize = 11.sp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
-                        .background(Color(0x99000000), RoundedCornerShape(3.dp))
+                        .background(Color(0x99000000), MaterialTheme.shapes.extraSmall)
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
@@ -368,20 +361,15 @@ private fun VideoRow(
 
             video.subtitleFormats?.takeIf { it.isNotBlank() }?.let { formats ->
                 Spacer(modifier = Modifier.height(4.dp))
-                // 「有字幕」标签：走 tertiary 这一组容器角色（原先写死绿色，与配色体系脱节）。
+                // 「有字幕」标签：M3 的 Badge，容器与内容取 tertiary 这一组角色
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     formats.split(',').forEach { format ->
-                        Text(
-                            text = format.trim(),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            fontSize = 10.sp,
-                            modifier = Modifier
-                                .background(
-                                    MaterialTheme.colorScheme.tertiaryContainer,
-                                    RoundedCornerShape(3.dp),
-                                )
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
+                        Badge(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ) {
+                            Text(format.trim())
+                        }
                     }
                 }
             }
@@ -406,26 +394,10 @@ private fun VideoRow(
                         onDeleteFile(video.id)
                     },
                 )
-                HorizontalDivider()
-                Text(
-                    text = matchLabel(video),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
             }
         }
     }
 }
-
-private fun matchLabel(video: MediaFileEntity): String =
-    if (video.episodeId == null) {
-        "未识别 · episodeId 为空"
-    } else {
-        val source = if (video.matchType == MatchType.MANUAL) "手动" else "自动"
-        "$source · episodeId=${video.episodeId}"
-    }
 
 private fun sizeSuffix(bytes: Long): String = if (bytes <= 0L) {
     ""
