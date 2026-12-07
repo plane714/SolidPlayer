@@ -53,7 +53,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -81,9 +80,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
-
-/** 红角标的颜色：刻意写死，不跟随主题 —— 它是「新内容」的信号色，不该被配色方案改掉。 */
-private val BadgeRed = Color(0xFFE53935)
 
 /**
  * 媒体库首页（图一）：自动发现的全机「含视频的文件夹」。
@@ -517,14 +513,16 @@ private fun FolderRow(
 
 @Composable
 private fun CountBadge(count: Int, modifier: Modifier = Modifier) {
+    // 角标是「有新内容」的信号：容器用 error、内容用 onError（与 M3 Badge 的角色一致）。
+    // 早先写死一个正红 `#E53935`，换主题 / 开动态取色后它和整套配色是脱节的。
     Box(
         modifier = modifier
-            .background(BadgeRed, CircleShape),
+            .background(MaterialTheme.colorScheme.error, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = if (count > 99) "99+" else count.toString(),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onError,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
@@ -550,7 +548,7 @@ private fun SummaryBar(folders: Int, videos: Int, newCount: Int) {
             Text(
                 text = "$newCount 个新视频",
                 style = MaterialTheme.typography.labelMedium,
-                color = BadgeRed,
+                color = MaterialTheme.colorScheme.error,
             )
         }
     }

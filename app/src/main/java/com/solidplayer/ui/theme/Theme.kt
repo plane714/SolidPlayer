@@ -1,41 +1,70 @@
 package com.solidplayer.ui.theme
 
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.solidplayer.core.data.preference.ThemeMode
 
-private val Primary = Color(0xFF4C6FBF)
-private val PrimaryDark = Color(0xFF9DB4E8)
-private val Secondary = Color(0xFFB4525F)
-private val SecondaryDark = Color(0xFFE8A7AE)
+/**
+ * 播放页浮层用的配色方案。
+ *
+ * 播放页的控件永远压在**画面**上而不是 App 的背景上，所以它不跟应用的明暗模式走：
+ * 无论 App 是浅色还是深色，这里给的都是**同一套色板的深色档**（`DarkColors`，
+ * 或动态取色下的 `dynamicDarkColorScheme`）。
+ *
+ * 播放页用它包一层 `MaterialTheme`，于是菜单、滑杆、开关、输入框这些 M3 组件
+ * 自动就是深底 + 主题强调色，不再需要给每个组件单独指定颜色。
+ *
+ * 默认值只为了让预览 / 单测环境不崩，真实值由 [SolidPlayerTheme] 提供。
+ */
+internal val LocalOverlayColorScheme = staticCompositionLocalOf { DarkColors }
 
-private val LightColors = lightColorScheme(
-    primary = Primary,
-    secondary = Secondary,
-    background = Color(0xFFF7F8FB),
-    surface = Color(0xFFFFFFFF),
-)
+/** 当前系统版本是否支持动态取色（Material You，Android 12+）。 */
+internal val supportsDynamicColor: Boolean
+    get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-private val DarkColors = darkColorScheme(
-    primary = PrimaryDark,
-    secondary = SecondaryDark,
-    background = Color(0xFF101216),
-    surface = Color(0xFF191C22),
-)
-
+/**
+ * 应用主题。
+ *
+ * @param themeMode 浅色 / 深色 / 跟随系统（设置页「外观」里选）。
+ * @param dynamicColor 是否用系统壁纸色板；Android 12 以下恒为 false（走静态色板）。
+ */
 @Composable
 fun SolidPlayerTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: ThemeMode = ThemeMode.FOLLOW_SYSTEM,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkColors else LightColors
+    // 判据用 themeMode 而不是再读一次 isSystemInDarkTheme()：它是这份配色的唯一真源，
+    // 用户在设置里手动指定浅/深色时，这里不用改。
+    val darkTheme = when (themeMode) {
+        ThemeMode.FOLLOW_SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val context = LocalContext.current
+    val useDynamic = dynamicColor && supportsDynamicColor
+
+    val colorScheme = when {
+        useDynamic && darkTheme -> dynamicDarkColorScheme(context)
+        useDynamic -> dynamicLightColorScheme(context)
+        darkTheme -> DarkColors
+        else -> LightColors
+    }
+    // 浮层：永远取深色档（见 LocalOverlayColorScheme 的说明）。
+    val overlayScheme = if (useDynamic) dynamicDarkColorScheme(context) else DarkColors
 
     // 状态栏/导航栏的「图标明暗」由系统按**窗口主题**决定，Compose 的配色改不到它，
     // 所以要在运行时补一刀（themes.xml 里的 windowLightStatusBar 只管窗口主题那一份）。
@@ -43,9 +72,7 @@ fun SolidPlayerTheme(
     // 为什么不能只靠 values-night 覆盖：manifest 里 MainActivity 的 configChanges 含 uiMode，
     // 切系统深浅色时 Activity 不重建 → XML 主题不会重载 → 图标会一直停在旧的一档
     // （表现为「切了系统主题，得重启 App 状态栏图标才变」）。
-    //
-    // 判据用 darkTheme 而不是再读一次 isSystemInDarkTheme()：它是这份配色的唯一真源，
-    // 以后加「应用内手动切 浅色/深色/跟随系统」时，这里不用改。
+    // 同理，用户在设置里手动指定了与系统相反的明暗，XML 那份更是无从得知。
     val view = LocalView.current
     val activity = LocalActivity.current
     SideEffect {
@@ -56,10 +83,18 @@ fun SolidPlayerTheme(
             isAppearanceLightStatusBars = !darkTheme
             isAppearanceLightNavigationBars = !darkTheme
         }
+        // 窗口底色也一起对齐：colors.xml 只能按**系统**深浅色给一份，
+        // 开了动态取色或手动指定明暗后，窗口自己画的那几块像素（冷启动首帧前、窗口重绘时）
+        // 必须跟着实际配色走，否则会闪一下异色。
+        window.setBackgroundDrawable(ColorDrawable(colorScheme.background.toArgb()))
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content,
-    )
+    CompositionLocalProvider(LocalOverlayColorScheme provides overlayScheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = SolidPlayerTypography,
+            shapes = SolidPlayerShapes,
+            content = content,
+        )
+    }
 }

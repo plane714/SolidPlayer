@@ -2702,3 +2702,71 @@ API ≤ 28 删共享目录文件仍走 `java.io.File`，只有 READ 删不掉；
   `core/player/.../SolidPlayer.kt`、`AndroidManifest.xml`、`libs.versions.toml`、`app/build.gradle.kts`
 - 新增依赖：`androidx.media3:media3-session:1.11.1`；DB 不变。
 - 真机验证待做：播放时下拉控制中心应出现媒体控件；按 Home / 熄屏后应立即静音且进度已保存。
+
+---
+
+## 34. 主题基座：完整 M3 配色 + 动态取色 + 明暗模式（2026-12-07）
+
+### 34.1 需求
+
+> 想把 UI 往 Material 改。分三步走，先做**主题基座（P0）**：配色、圆角、字体的统一，
+> 以及动态取色与明暗模式。组件替换（P1）、动效与打磨（P2）另开。
+
+### 34.2 问题
+
+| 现象 | 根因 |
+|---|---|
+| 蓝灰底色上混着紫色容器 | `Theme.kt` 只覆盖 primary / secondary / background / surface 四个角色，其余落到 `lightColorScheme()` 的 **M3 基线默认值**（`primaryContainer = #EADDFF`、`surfaceVariant = #E7E0EC` … 全是紫色调） |
+| 三套互不相干的强调色 | App 蓝 `#4C6FBF`、播放页粉 `#FB7299`（`Accent`）、角标红 `#E53935` / 字幕绿 `#2E9E5B` 全部写死 |
+| 播放页弹出菜单是浅色的 | `DropdownMenu` 走 `MaterialTheme`（应用的明暗），压在深色画面上就是一块白 |
+| 没有动态取色、不能手动指定明暗 | 主题只认 `isSystemInDarkTheme()` |
+| 圆角 / 字号没有统一入口 | 3 / 6 / 8 / 12 / 14dp 硬编码散在各处；`MaterialTheme` 没传 typography 与 shapes |
+
+### 34.3 落地
+
+| 位置 | 改动 |
+|---|---|
+| `app/.../ui/theme/Color.kt`（新增） | 种子色 `#4C6FBF`、变体 **TonalSpot**，由 `@material/material-color-utilities` 算出的**完整**浅 / 深色板（48 个角色全写）。生成脚本 `scripts/gen-theme-palette.mjs` |
+| `app/.../ui/theme/Shape.kt` / `Type.kt`（新增） | M3 shape scale（4/8/12/16/28dp）与 type scale，逐条显式写出 |
+| `app/.../ui/theme/Theme.kt` | `SolidPlayerTheme(themeMode, dynamicColor)`：Android 12+ 可用 `dynamicLight/DarkColorScheme`；新增 `LocalOverlayColorScheme`（当前色板的**深色档**）；SideEffect 里除状态栏图标外再同步窗口底色 |
+| `core/data/.../preference/ThemePreferenceStore.kt`（新增） | `ThemeMode`（跟随系统 / 浅色 / 深色）+ 动态取色开关，落 DataStore；`@Volatile` 快照供首帧同步读（模式同 `DandanplayCredentialStore`） |
+| `MainActivity` | 注入 Store，`collectAsStateWithLifecycle(initialValue = store.current())` 喂给主题 |
+| `SettingsScreen` / `SettingsViewModel` | 新增「外观」一级菜单与二级页；`LanguageOptionRow` 泛化成 `RadioOptionRow` |
+| `PlayerScreen` | 删掉 `Accent` 与 `Panel*` 写死色，整页包一层 `MaterialTheme(colorScheme = LocalOverlayColorScheme.current)`；面板配色收敛成 `Overlay` 对象（全部取自配色角色）；进度条 / 徽标 / 菜单选中项改用 `primary` |
+| `FolderListScreen` / `FolderDetailScreen` | 数字角标、NEW 角标 → `error` / `onError`；「有字幕」标签 → `tertiaryContainer` / `onTertiaryContainer` |
+| `res/values{,-night}/colors.xml`、`themes.xml` | 窗口底色对齐新色板（`#FAF8FF` / `#121318`），注释同步 |
+
+### 34.4 取舍
+
+- **静态色板而不是运行时算法库**（`material-kolor` 之类）：产物是 hex，写进源码后构建照旧离线可用；
+  换种子色 / 变体时跑一次 `scripts/gen-theme-palette.mjs` 整段替换即可。
+- **种子色沿用 `#4C6FBF`，变体选 TonalSpot**：TonalSpot 是 Android 12+ 动态取色默认用的那一种，
+  静态与动态两套的观感因此一致（浅色 primary `#475D92`，比旧值略沉稳）。
+- **动态取色默认开**：这是 Material 3 在 Android 12+ 的标准行为；设置里可关，关掉即回到静态色板。
+- **播放页浮层永远取深色档**：控件压在画面上而不是应用背景上，不该跟应用明暗走。
+  取「同一色板的深色档」而不是简单地用 `colorScheme.primary` —— 浅色模式下 primary 是暗色，
+  放在深底面板上对比度不够。
+- **压在画面上的白字、上下渐变、快进 / 后退的涨跌色保持写死**：M3 的角色里没有对应语义，
+  也不该让动态取色把「快进」染成壁纸的颜色。
+- **角标改 `error` 而不是继续写死正红**：跟整套配色同源。代价是深色模式下 M3 的 `error` 是浅粉色
+  （`#FFB4AB` 底 + 深红字），没有原来「红点」的冲击力 —— 这是规范的取舍。
+- **不引入 AppCompat / Robolectric / core-splashscreen**：前者只为让 XML 主题跟着应用内明暗走，
+  后两者与本项目的离线构建和单测规模不相称。代价见下一条。
+- **冷启动预览窗口仍是系统配色的底**：预览由系统按 XML 主题画，应用无法干预。
+  用户手动指定了与系统相反的明暗时，会有约百毫秒的异色预览，随后才是正确配色。
+
+### 34.5 验证
+
+- `:app:testDebugUnitTest :app:assembleDebug --offline` → BUILD SUCCESSFUL
+- `ThemePreferenceStoreTest` 7 例通过（每个 DataStore 实例只写一次，原因见下）
+- `:core:data:testDebugUnitTest`：179 例中 **6 例失败，均为既有问题、与本次改动无关** ——
+  `DanmakuPreferenceStoreTest` / `SubtitlePreferenceStoreTest` 里需要「同一个实例写第二次」的用例。
+  根因：DataStore 1.2.1 的 `atomicMoveTo` 先看 `Build.VERSION.SDK_INT`，≥26 才走 `Os.rename`，
+  JVM 单测里该值为 0 → 退化成 `java.io.File.renameTo`，而 Windows 上 `renameTo` 目标已存在时返回 false。
+  真机（API ≥26）不受影响。修法（改测试结构或换测试框架）待定。
+- 改动面：`app/.../ui/theme/*`、`MainActivity`、`SettingsScreen`、`SettingsViewModel`、
+  `PlayerScreen`、`FolderListScreen`、`FolderDetailScreen`、`core/data/.../ThemePreferenceStore.kt`、
+  `res/values{,-night}/*`、`scripts/gen-theme-palette.mjs`
+- 新增依赖：无（`@material/material-color-utilities` 只在仓库外跑脚本时用）。
+- 真机验证待做：浅色 / 深色 / 跟随系统切换、动态取色开关、播放页面板与菜单的配色、角标颜色。
+

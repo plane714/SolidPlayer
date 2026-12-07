@@ -4,12 +4,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solidplayer.core.data.preference.ThemePreferenceStore
 import com.solidplayer.ui.navigation.SolidPlayerNavHost
 import com.solidplayer.ui.theme.SolidPlayerTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject
+    lateinit var themePreferenceStore: ThemePreferenceStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 全 App 统一 edge-to-edge。
@@ -23,7 +30,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            SolidPlayerTheme {
+            // 初始值取内存快照（进程里已读过就是真值），之后的改动由 Flow 推过来。
+            // 这样旋转 / 切系统深浅色导致 Activity 重建时，第一帧就是对的配色。
+            val theme by themePreferenceStore.preferences
+                .collectAsStateWithLifecycle(initialValue = themePreferenceStore.current())
+            SolidPlayerTheme(
+                themeMode = theme.mode,
+                dynamicColor = theme.dynamicColor,
+            ) {
                 SolidPlayerNavHost()
             }
         }

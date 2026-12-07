@@ -60,8 +60,11 @@ import com.solidplayer.core.data.preference.DanmakuPreferences
 import com.solidplayer.core.data.preference.SubtitleLanguage
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferences
+import com.solidplayer.core.data.preference.ThemeMode
+import com.solidplayer.core.data.preference.ThemePreferences
 import com.solidplayer.core.data.repository.DanmakuCacheStats
 import com.solidplayer.ui.common.ThumbnailCacheStats
+import com.solidplayer.ui.theme.supportsDynamicColor
 import kotlin.math.roundToInt
 
 private const val APPLY_URL = "https://www.dandanplay.com/open.html"
@@ -73,7 +76,7 @@ private const val APPLY_URL = "https://www.dandanplay.com/open.html"
  * 用本地状态做二级页而不是引入导航路由：设置页内部层级很浅，一个 `when` 就够，
  * 还免去了「返回键」与导航栈同步的麻烦（见 [SettingsScreen] 里的 BackHandler）。
  */
-private enum class SettingsPage { ROOT, SUBTITLE, DANMAKU, CREDENTIALS, CACHE, THUMBNAIL_CACHE }
+private enum class SettingsPage { ROOT, APPEARANCE, SUBTITLE, DANMAKU, CREDENTIALS, CACHE, THUMBNAIL_CACHE }
 
 /**
  * 软件设置页。
@@ -117,6 +120,7 @@ fun SettingsScreen(
                     Text(
                         when (page) {
                             SettingsPage.ROOT -> "设置"
+                            SettingsPage.APPEARANCE -> "外观"
                             SettingsPage.SUBTITLE -> "字幕"
                             SettingsPage.DANMAKU -> "弹幕"
                             SettingsPage.CREDENTIALS -> "弹弹play 凭据"
@@ -149,11 +153,18 @@ fun SettingsScreen(
             when (page) {
                 SettingsPage.ROOT -> SettingsRoot(
                     state = state,
+                    onOpenAppearance = { page = SettingsPage.APPEARANCE },
                     onOpenSubtitle = { page = SettingsPage.SUBTITLE },
                     onOpenDanmaku = { page = SettingsPage.DANMAKU },
                     onOpenCredentials = { page = SettingsPage.CREDENTIALS },
                     onOpenCache = { page = SettingsPage.CACHE },
                     onOpenThumbnailCache = { page = SettingsPage.THUMBNAIL_CACHE },
+                )
+
+                SettingsPage.APPEARANCE -> AppearanceSettingsSection(
+                    themePrefs = state.themePrefs,
+                    onModeChange = viewModel::setThemeMode,
+                    onDynamicColorChange = viewModel::setDynamicColor,
                 )
 
                 SettingsPage.SUBTITLE -> SubtitleSettingsSection(
@@ -267,6 +278,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsRoot(
     state: SettingsUiState,
+    onOpenAppearance: () -> Unit,
     onOpenSubtitle: () -> Unit,
     onOpenDanmaku: () -> Unit,
     onOpenCredentials: () -> Unit,
@@ -274,6 +286,11 @@ private fun SettingsRoot(
     onOpenThumbnailCache: () -> Unit,
 ) {
     SettingsMenuGroup {
+        SettingsMenuItem(
+            title = "外观",
+            subtitle = appearanceSummary(state.themePrefs),
+            onClick = onOpenAppearance,
+        )
         SettingsMenuItem(
             title = "字幕",
             subtitle = "默认字幕语言：${state.subtitlePrefs.defaultLanguage.displayName}",
@@ -348,6 +365,76 @@ private fun SettingsMenuItem(
     }
 }
 
+// ── 二级：外观 ────────────────────────────────────────────────────
+
+/** 一级菜单上的摘要：模式 + 动态取色状态。 */
+private fun appearanceSummary(prefs: ThemePreferences): String {
+    val color = when {
+        !supportsDynamicColor -> null
+        prefs.dynamicColor -> "动态取色"
+        else -> "固定配色"
+    }
+    return listOfNotNull(prefs.mode.displayName, color).joinToString(" · ")
+}
+
+@Composable
+private fun AppearanceSettingsSection(
+    themePrefs: ThemePreferences,
+    onModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("主题模式", style = MaterialTheme.typography.titleMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                ThemeMode.entries.forEach { mode ->
+                    RadioOptionRow(
+                        title = mode.displayName,
+                        subtitle = when (mode) {
+                            ThemeMode.FOLLOW_SYSTEM -> "随系统深浅色切换"
+                            ThemeMode.LIGHT -> "始终使用浅色"
+                            ThemeMode.DARK -> "始终使用深色"
+                        },
+                        selected = themePrefs.mode == mode,
+                        onClick = { onModeChange(mode) },
+                    )
+                }
+            }
+
+            SectionDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("动态取色", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (supportsDynamicColor) {
+                            "配色跟随系统壁纸（Material You）。关闭后使用应用自带的蓝色色板。"
+                        } else {
+                            "需要 Android 12 及以上系统，当前使用应用自带的蓝色色板。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = themePrefs.dynamicColor && supportsDynamicColor,
+                    onCheckedChange = onDynamicColorChange,
+                    enabled = supportsDynamicColor,
+                )
+            }
+        }
+    }
+}
+
 // ── 二级：字幕 ────────────────────────────────────────────────────
 
 @Composable
@@ -377,8 +464,9 @@ private fun SubtitleSettingsSection(
             // 语言选项用一排单选式的文字按钮，项数少（5 个），比下拉菜单更直观
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 SubtitleLanguage.entries.forEach { language ->
-                    LanguageOptionRow(
-                        language = language,
+                    RadioOptionRow(
+                        title = language.displayName,
+                        subtitle = language.tag,
                         selected = subtitlePrefs.defaultLanguage == language,
                         onClick = { onDefaultLanguageChange(language) },
                     )
@@ -427,8 +515,9 @@ private fun SubtitleSettingsSection(
 }
 
 @Composable
-private fun LanguageOptionRow(
-    language: SubtitleLanguage,
+private fun RadioOptionRow(
+    title: String,
+    subtitle: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -442,9 +531,9 @@ private fun LanguageOptionRow(
     ) {
         androidx.compose.material3.RadioButton(selected = selected, onClick = onClick)
         Column(modifier = Modifier.weight(1f)) {
-            Text(language.displayName, style = MaterialTheme.typography.bodyLarge)
+            Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = language.tag,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -60,11 +60,6 @@ import com.solidplayer.core.data.db.isNew
 import com.solidplayer.core.data.repository.VideoLibraryRepository
 import com.solidplayer.ui.common.VideoThumbnail
 
-private val BadgeRed = Color(0xFFE53935)
-
-/** 字幕角标的绿：图二里是明确的「有字幕」信号，同样写死不跟主题。 */
-private val SubtitleGreen = Color(0xFF2E9E5B)
-
 private val THUMB_WIDTH = 124.dp
 private val THUMB_HEIGHT = 70.dp
 
@@ -324,15 +319,16 @@ private fun VideoRow(
             )
 
             if (isNew) {
+                // NEW 角标：与首页数字角标同一套角色（error / onError），不再写死正红。
                 Text(
                     text = "NEW",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onError,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(4.dp)
-                        .background(BadgeRed, RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(3.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
@@ -372,14 +368,18 @@ private fun VideoRow(
 
             video.subtitleFormats?.takeIf { it.isNotBlank() }?.let { formats ->
                 Spacer(modifier = Modifier.height(4.dp))
+                // 「有字幕」标签：走 tertiary 这一组容器角色（原先写死绿色，与配色体系脱节）。
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     formats.split(',').forEach { format ->
                         Text(
                             text = format.trim(),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
                             fontSize = 10.sp,
                             modifier = Modifier
-                                .background(SubtitleGreen, RoundedCornerShape(3.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.tertiaryContainer,
+                                    RoundedCornerShape(3.dp),
+                                )
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }

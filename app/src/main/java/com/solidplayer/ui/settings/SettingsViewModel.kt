@@ -12,6 +12,9 @@ import com.solidplayer.core.data.preference.SubtitleLanguage
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferenceStore
 import com.solidplayer.core.data.preference.SubtitlePreferences
+import com.solidplayer.core.data.preference.ThemeMode
+import com.solidplayer.core.data.preference.ThemePreferenceStore
+import com.solidplayer.core.data.preference.ThemePreferences
 import com.solidplayer.core.data.repository.DanmakuCacheStats
 import com.solidplayer.core.data.repository.DanmakuRepository
 import com.solidplayer.ui.common.ThumbnailCacheStats
@@ -51,6 +54,8 @@ data class SettingsUiState(
     val danmakuPrefs: DanmakuPreferences = DanmakuPreferences(),
     /** 字幕样式与默认语言偏好（「字幕」一级菜单里编辑的就是这一份）。 */
     val subtitlePrefs: SubtitlePreferences = SubtitlePreferences(),
+    /** 外观偏好（「外观」一级菜单里编辑的就是这一份；MainActivity 读的是同一份）。 */
+    val themePrefs: ThemePreferences = ThemePreferences(),
     val hint: String? = null,
 ) {
     val inputComplete: Boolean get() = appId.isNotBlank() && appSecret.isNotBlank()
@@ -77,6 +82,7 @@ class SettingsViewModel @Inject constructor(
     private val danmakuRepository: DanmakuRepository,
     private val danmakuStore: DanmakuPreferenceStore,
     private val subtitleStore: SubtitlePreferenceStore,
+    private val themeStore: ThemePreferenceStore,
     private val thumbnailCacheStore: ThumbnailCacheStore,
 ) : ViewModel() {
 
@@ -108,6 +114,11 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             subtitleStore.preferences.collect { prefs ->
                 _state.update { it.copy(subtitlePrefs = prefs) }
+            }
+        }
+        viewModelScope.launch {
+            themeStore.preferences.collect { prefs ->
+                _state.update { it.copy(themePrefs = prefs) }
             }
         }
         refreshCacheStats()
@@ -286,6 +297,20 @@ class SettingsViewModel @Inject constructor(
 
     fun resetDanmakuStyle() {
         viewModelScope.launch { danmakuStore.reset() }
+    }
+
+    // ── 外观（「外观」一级菜单）───────────────────────────────────
+
+    /** 浅色 / 深色 / 跟随系统。写库后由 DataStore Flow 回灌到 state，界面自动刷新。 */
+    fun setThemeMode(mode: ThemeMode) {
+        _state.update { it.copy(themePrefs = it.themePrefs.copy(mode = mode)) }
+        viewModelScope.launch { themeStore.setMode(mode) }
+    }
+
+    /** 是否用系统壁纸色板（Material You）。 */
+    fun setDynamicColor(enabled: Boolean) {
+        _state.update { it.copy(themePrefs = it.themePrefs.copy(dynamicColor = enabled)) }
+        viewModelScope.launch { themeStore.setDynamicColor(enabled) }
     }
 
     // ── 弹幕缓存（P2）────────────────────────────────────────────

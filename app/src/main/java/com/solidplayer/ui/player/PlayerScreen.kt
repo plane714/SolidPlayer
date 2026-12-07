@@ -68,13 +68,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -130,6 +127,7 @@ import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferences
 import com.solidplayer.core.player.EmbeddedSubtitleTrack
 import com.solidplayer.core.player.SolidPlayer
+import com.solidplayer.ui.theme.LocalOverlayColorScheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -227,58 +225,47 @@ private data class SeekPreview(
     val deltaMs: Long,
 )
 
-/** 主题色：进度条已播放段与选中态。 */
-private val Accent = Color(0xFFFB7299)
-
-/** 横滑调进度的偏移色：快进偏暖、后退偏冷（与「涨红跌绿」同一套直觉）。 */
+/**
+ * 横滑调进度的偏移色：快进偏暖、后退偏冷（与「涨红跌绿」同一套直觉）。
+ *
+ * 这两个是**压在画面上的语义信号色**，不是主题色：M3 的角色里没有「涨/跌」这一对，
+ * 也不该让动态取色把「快进」染成壁纸的颜色。所以它们和角标一样保持固定值。
+ */
 private val SeekForward = Color(0xFFFF8A80)
 private val SeekBackward = Color(0xFF9CCC9C)
 
-// ── 弹幕设置面板的配色 ────────────────────────────────────────────
-// 面板永远盖在画面上，不跟随 App 的明暗主题，所以这里全部写死。
+/**
+ * 播放页浮层配色。
+ *
+ * 浮层永远盖在画面上，**不跟应用的明暗模式走**，所以整页由
+ * [com.solidplayer.ui.theme.LocalOverlayColorScheme]（当前色板的深色档）包一层
+ * `MaterialTheme` —— 菜单、滑杆、开关、输入框这些 M3 组件于是自动就是深底 + 主题强调色。
+ *
+ * 这里是那层方案之外的补充：面板底色要**半透明**（画面仍隐约透出来），
+ * 其余全部取自配色角色，不再写死粉色。
+ */
+private object Overlay {
 
-/** 面板底色：接近不透明的黑，画面仍隐约透出来 */
-private val PanelBackground = Color(0xF0121214)
+    /** 面板底色：接近不透明的深色，画面仍隐约透出来。 */
+    val Background: Color
+        @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
 
-/** 面板正文（滑杆标题、按钮文字） */
-private val PanelLabel = Color(0xE6FFFFFF)
+    /** 面板正文（滑杆标题、按钮文字）。 */
+    val Label: Color
+        @Composable get() = MaterialTheme.colorScheme.onSurface
 
-/** 面板里的说明文字 */
-private val PanelHint = Color(0x99FFFFFF)
+    /** 面板里的说明文字。 */
+    val Hint: Color
+        @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
-/** 分组分隔线 */
-private val PanelDivider = Color(0x1FFFFFFF)
+    /** 分组分隔线。 */
+    val Divider: Color
+        @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
-/** 面板内的填充按钮：统一用主题强调色，避免在深底上出现 Material 默认的浅色块 */
-private val PanelButtonColors
-    @Composable get() = ButtonDefaults.buttonColors(
-        containerColor = Accent,
-        contentColor = Color.White,
-    )
-
-/** 面板内的屏蔽词输入框 */
-private val PanelTextFieldColors
-    @Composable get() = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = Color.White,
-        unfocusedTextColor = Color.White,
-        focusedBorderColor = Accent,
-        unfocusedBorderColor = Color(0x4DFFFFFF),
-        focusedLabelColor = Accent,
-        unfocusedLabelColor = PanelHint,
-        focusedPlaceholderColor = Color(0x4DFFFFFF),
-        unfocusedPlaceholderColor = Color(0x4DFFFFFF),
-        cursorColor = Accent,
-    )
-
-/** 面板内的开关（字幕描边用）：与滑杆同一套强调色 */
-private val PanelSwitchColors
-    @Composable get() = SwitchDefaults.colors(
-        checkedThumbColor = Color.White,
-        checkedTrackColor = Accent,
-        uncheckedThumbColor = Color(0xFFBDBDBD),
-        uncheckedTrackColor = Color(0x40FFFFFF),
-        uncheckedBorderColor = Color.Transparent,
-    )
+    /** 强调色：进度条已播放段、选中态、滑杆与填充按钮。 */
+    val Accent: Color
+        @Composable get() = MaterialTheme.colorScheme.primary
+}
 
 /**
  * 播放页（沉浸式控制层）。
@@ -673,291 +660,295 @@ fun PlayerScreen(
         controlsVisible = false
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-    ) {
-        VideoSurface(
-            player = solidPlayer.player,
-            onPlayerViewReady = { playerView = it },
-            onDanmakuViewReady = { danmakuView ->
-                if (engine == null) engine = DanmakuEngine(danmakuView)
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // 黑幕：视频宽高就绪前盖住画面。
-        //
-        // 为什么需要它：`PlayerView` 内部的 `AspectRatioFrameLayout` 在拿到视频宽高之前
-        // `aspectRatio = 0`，此时它的测量结果就是**父容器的整块尺寸** —— 于是首帧被拉伸成
-        // 满屏（竖屏手机上是一条被拉长的 16:9），下一次遍历拿到真实比例后才缩回正常大小。
-        // 表现就是用户说的「从全屏大小突然闪到正常大小」。
-        //
-        // 用一层不透明的黑 `Box` 而不是把 `PlayerView` 设成 INVISIBLE：SurfaceView 一旦
-        // 不可见，它自己的 surface 会被销毁，PlayerView 的首帧回调就无从谈起；
-        // 而「普通 View 画在 SurfaceView 之上」是本页既有的事实（弹幕层就是这么叠上去的）。
-        // 这一层没有任何指针输入修饰符，不参与命中测试，不会挡住下面的手势层。
-        if (!surfaceRevealed) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
-        }
-
-        // 手势层：单击切控制层 / 双击播放暂停 / 横滑调进度 / 长按临时加速。
-        // 放在控件之前（也就是控件之下），点在按钮上时事件被按钮吃掉，不会误触发。
-        //
-        // **面板打开时必须关掉**：手势层用的是 `awaitFirstDown(requireUnconsumed = false)`，
-        // 它不理会事件是否已被上层（滑杆）消费 —— 不停用的话，在滑杆上按住不放
-        // 会一边拖滑杆一边触发 3 倍速，点一下滑杆还会顺手把控制层切没。
-        //
-        // 四种手势必须在**同一个 awaitEachGesture 循环**里判定：拆成多个 pointerInput
-        // 会互相消费事件（拖动一旦被别人消费，判定期就会把这一手势当成「事件被吃掉」，
-        // 反过来又触发长按加速）。
+    // 整页包在浮层方案里（见 Overlay）：控制栏、菜单、设置面板、Snackbar 都压在画面上，
+    // 不跟应用的明暗模式走；M3 组件因此自动是深底 + 主题强调色。
+    MaterialTheme(colorScheme = LocalOverlayColorScheme.current) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(solidPlayer, showSettings) {
-                    if (showSettings) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
+                .background(Color.Black),
+        ) {
+            VideoSurface(
+                player = solidPlayer.player,
+                onPlayerViewReady = { playerView = it },
+                onDanmakuViewReady = { danmakuView ->
+                    if (engine == null) engine = DanmakuEngine(danmakuView)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
 
-                        // ── 判定期：在「长按阈值」之内先看手指往哪走 ──────────
-                        // 三种去向：抬手（单击 / 双击候选）、横向超过 slop（拖动调进度）、
-                        // 超时未动（长按加速）。
-                        var dx = 0f
-                        var horizontalDrag = false
-                        val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) break
-                                dx = change.position.x - down.position.x
-                                if (abs(dx) > viewConfiguration.touchSlop) {
-                                    horizontalDrag = true
-                                    break
-                                }
-                            }
-                        } == null
+            // 黑幕：视频宽高就绪前盖住画面。
+            //
+            // 为什么需要它：`PlayerView` 内部的 `AspectRatioFrameLayout` 在拿到视频宽高之前
+            // `aspectRatio = 0`，此时它的测量结果就是**父容器的整块尺寸** —— 于是首帧被拉伸成
+            // 满屏（竖屏手机上是一条被拉长的 16:9），下一次遍历拿到真实比例后才缩回正常大小。
+            // 表现就是用户说的「从全屏大小突然闪到正常大小」。
+            //
+            // 用一层不透明的黑 `Box` 而不是把 `PlayerView` 设成 INVISIBLE：SurfaceView 一旦
+            // 不可见，它自己的 surface 会被销毁，PlayerView 的首帧回调就无从谈起；
+            // 而「普通 View 画在 SurfaceView 之上」是本页既有的事实（弹幕层就是这么叠上去的）。
+            // 这一层没有任何指针输入修饰符，不参与命中测试，不会挡住下面的手势层。
+            if (!surfaceRevealed) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            }
 
-                        when {
-                            // 超时未动：长按临时加速，松手恢复
-                            timedOut -> {
-                                val previousSpeed = solidPlayer.player.playbackParameters.speed
-                                solidPlayer.setSpeed(LONG_PRESS_SPEED)
-                                accelerating = true
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    solidPlayer.setSpeed(previousSpeed)
-                                    accelerating = false
-                                }
-                            }
+            // 手势层：单击切控制层 / 双击播放暂停 / 横滑调进度 / 长按临时加速。
+            // 放在控件之前（也就是控件之下），点在按钮上时事件被按钮吃掉，不会误触发。
+            //
+            // **面板打开时必须关掉**：手势层用的是 `awaitFirstDown(requireUnconsumed = false)`，
+            // 它不理会事件是否已被上层（滑杆）消费 —— 不停用的话，在滑杆上按住不放
+            // 会一边拖滑杆一边触发 3 倍速，点一下滑杆还会顺手把控制层切没。
+            //
+            // 四种手势必须在**同一个 awaitEachGesture 循环**里判定：拆成多个 pointerInput
+            // 会互相消费事件（拖动一旦被别人消费，判定期就会把这一手势当成「事件被吃掉」，
+            // 反过来又触发长按加速）。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(solidPlayer, showSettings) {
+                        if (showSettings) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
 
-                            horizontalDrag -> {
-                                // 拖动中只更新浮层与进度条，**松手才 seek** ——
-                                // 每拖一像素就 seek 一次会让播放器反复重建缓冲区，表现为卡顿
-                                // （与手绘进度条同一条约定）。
-                                val duration = durationRef.value
-                                val startPosition = solidPlayer.player.currentPosition
-                                val width = size.width.toFloat().coerceAtLeast(1f)
-                                var target: Long? = null
+                            // ── 判定期：在「长按阈值」之内先看手指往哪走 ──────────
+                            // 三种去向：抬手（单击 / 双击候选）、横向超过 slop（拖动调进度）、
+                            // 超时未动（长按加速）。
+                            var dx = 0f
+                            var horizontalDrag = false
+                            val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) break
-                                    change.consume()
-                                    // 时长还没就绪时拖了也不知道往哪跳，只把手势吃掉
-                                    if (duration <= 0L) continue
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null || !change.pressed) break
                                     dx = change.position.x - down.position.x
-                                    val next =
-                                        (startPosition + (dx / width * SEEK_FULL_SWEEP_MS).toLong())
-                                            .coerceIn(0L, duration)
-                                    target = next
-                                    seekPreview = SeekPreview(next, next - startPosition)
-                                    scrubbing = (next.toFloat() / duration).coerceIn(0f, 1f)
-                                }
-                                seekPreview = null
-                                scrubbing = null
-                                target?.let {
-                                    solidPlayer.seekTo(it)
-                                    positionMs = it
-                                }
-                            }
-
-                            // 抬手：等一个双击窗口。等到了是双击（播放/暂停），等不到是单击（切控制层）。
-                            // 代价是单击最多晚 doubleTapTimeout（约 300ms）才切控制层 ——
-                            // 「同一个手势位既要点一下又要双击两下」避不开这个取舍。
-                            else -> {
-                                val secondDown =
-                                    withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
-                                        awaitFirstDown(requireUnconsumed = false)
+                                    if (abs(dx) > viewConfiguration.touchSlop) {
+                                        horizontalDrag = true
+                                        break
                                     }
-                                if (secondDown != null) {
-                                    secondDown.consume()
-                                    waitForUpOrCancellation()
-                                    togglePlayPause()
-                                } else {
-                                    controlsVisible = !controlsVisible
+                                }
+                            } == null
+
+                            when {
+                                // 超时未动：长按临时加速，松手恢复
+                                timedOut -> {
+                                    val previousSpeed = solidPlayer.player.playbackParameters.speed
+                                    solidPlayer.setSpeed(LONG_PRESS_SPEED)
+                                    accelerating = true
+                                    try {
+                                        waitForUpOrCancellation()
+                                    } finally {
+                                        solidPlayer.setSpeed(previousSpeed)
+                                        accelerating = false
+                                    }
+                                }
+
+                                horizontalDrag -> {
+                                    // 拖动中只更新浮层与进度条，**松手才 seek** ——
+                                    // 每拖一像素就 seek 一次会让播放器反复重建缓冲区，表现为卡顿
+                                    // （与手绘进度条同一条约定）。
+                                    val duration = durationRef.value
+                                    val startPosition = solidPlayer.player.currentPosition
+                                    val width = size.width.toFloat().coerceAtLeast(1f)
+                                    var target: Long? = null
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        change.consume()
+                                        // 时长还没就绪时拖了也不知道往哪跳，只把手势吃掉
+                                        if (duration <= 0L) continue
+                                        dx = change.position.x - down.position.x
+                                        val next =
+                                            (startPosition + (dx / width * SEEK_FULL_SWEEP_MS).toLong())
+                                                .coerceIn(0L, duration)
+                                        target = next
+                                        seekPreview = SeekPreview(next, next - startPosition)
+                                        scrubbing = (next.toFloat() / duration).coerceIn(0f, 1f)
+                                    }
+                                    seekPreview = null
+                                    scrubbing = null
+                                    target?.let {
+                                        solidPlayer.seekTo(it)
+                                        positionMs = it
+                                    }
+                                }
+
+                                // 抬手：等一个双击窗口。等到了是双击（播放/暂停），等不到是单击（切控制层）。
+                                // 代价是单击最多晚 doubleTapTimeout（约 300ms）才切控制层 ——
+                                // 「同一个手势位既要点一下又要双击两下」避不开这个取舍。
+                                else -> {
+                                    val secondDown =
+                                        withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                        }
+                                    if (secondDown != null) {
+                                        secondDown.consume()
+                                        waitForUpOrCancellation()
+                                        togglePlayPause()
+                                    } else {
+                                        controlsVisible = !controlsVisible
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-        )
-
-        // 弹幕设置面板打开时收起上下控制栏：面板纵向铺满整屏，
-        // 留着控制栏会被面板盖掉右半边，看起来像按钮凭空断了一截
-        AnimatedVisibility(
-            visible = controlsVisible && !showSettings,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            PlayerTopBar(
-                fileName = state.fileName.ifBlank { "播放" },
-                subtitle = listOfNotNull(state.episodeLabel, state.danmakuStatus)
-                    .joinToString(" · "),
-                compact = compact,
-                canReloadDanmaku = state.episodeId != null,
-                onBack = onBack,
-                onReloadDanmaku = viewModel::reloadDanmaku,
+                    },
             )
-        }
 
-        AnimatedVisibility(
-            visible = controlsVisible && !showSettings,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            PlayerBottomBar(
-                positionMs = positionMs,
-                durationMs = durationMs,
-                bufferedMs = bufferedMs,
-                scrubbingFraction = scrubbing,
-                playing = playing,
-                compact = compact,
-                danmakuEnabled = state.danmakuEnabled,
-                episodeLabel = state.episodeLabel,
-                speed = state.speed,
-                speedMenuOpen = speedMenuOpen,
-                subtitleTracks = subtitleTracks,
-                subtitleMenuOpen = subtitleMenuOpen,
-                hasNext = state.nextEpisodeId != null,
-                nextEpisodeTitle = state.nextEpisodeTitle,
-                onScrub = { scrubbing = it },
-                onScrubFinished = { fraction ->
-                    val target = (durationMs * fraction).toLong()
-                    solidPlayer.seekTo(target)
-                    positionMs = target
-                    scrubbing = null
-                },
-                onTogglePlay = togglePlayPause,
-                onToggleDanmaku = viewModel::toggleDanmaku,
-                onOpenSettings = { showSettings = true },
-                onSubtitleMenuOpenChange = { subtitleMenuOpen = it },
-                onSubtitleTrackSelected = { index ->
-                    solidPlayer.selectSubtitleTrack(index)
-                    // 手动选择后不再接受自动套用，尊重用户的显式表达
-                    subtitleAutoApplied = true
-                },
-                onSubtitleOff = {
-                    solidPlayer.disableSubtitles()
-                    subtitleAutoApplied = true
-                },
-                onNextEpisode = goToNextEpisode,
-                onSpeedMenuOpenChange = { speedMenuOpen = it },
-                onSpeedSelected = viewModel::setSpeed,
-                isFullscreen = orientationMode.isFullscreen,
-                onToggleFullscreen = { orientationMode = orientationMode.toggle() },
-            )
-        }
-
-        if (accelerating) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(color = Color(0x99000000), shape = RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            // 弹幕设置面板打开时收起上下控制栏：面板纵向铺满整屏，
+            // 留着控制栏会被面板盖掉右半边，看起来像按钮凭空断了一截
+            AnimatedVisibility(
+                visible = controlsVisible && !showSettings,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Text(
-                    text = "${formatSpeed(LONG_PRESS_SPEED)} 加速中",
-                    color = Color.White,
-                    fontSize = 13.sp,
+                PlayerTopBar(
+                    fileName = state.fileName.ifBlank { "播放" },
+                    subtitle = listOfNotNull(state.episodeLabel, state.danmakuStatus)
+                        .joinToString(" · "),
+                    compact = compact,
+                    canReloadDanmaku = state.episodeId != null,
+                    onBack = onBack,
+                    onReloadDanmaku = viewModel::reloadDanmaku,
                 )
             }
-        }
 
-        // 横滑调进度的浮层：位置与「加速中」一致，形态也一致。
-        // 必须给出**目标时间**而不是只给一个偏移量 —— 隔几分钟调一次时轴，
-        // 用户需要知道「松手会跳到哪儿」，否则只能靠试。
-        seekPreview?.let { preview ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(color = Color(0xCC000000), shape = RoundedCornerShape(8.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            AnimatedVisibility(
+                visible = controlsVisible && !showSettings,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                PlayerBottomBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    bufferedMs = bufferedMs,
+                    scrubbingFraction = scrubbing,
+                    playing = playing,
+                    compact = compact,
+                    danmakuEnabled = state.danmakuEnabled,
+                    episodeLabel = state.episodeLabel,
+                    speed = state.speed,
+                    speedMenuOpen = speedMenuOpen,
+                    subtitleTracks = subtitleTracks,
+                    subtitleMenuOpen = subtitleMenuOpen,
+                    hasNext = state.nextEpisodeId != null,
+                    nextEpisodeTitle = state.nextEpisodeTitle,
+                    onScrub = { scrubbing = it },
+                    onScrubFinished = { fraction ->
+                        val target = (durationMs * fraction).toLong()
+                        solidPlayer.seekTo(target)
+                        positionMs = target
+                        scrubbing = null
+                    },
+                    onTogglePlay = togglePlayPause,
+                    onToggleDanmaku = viewModel::toggleDanmaku,
+                    onOpenSettings = { showSettings = true },
+                    onSubtitleMenuOpenChange = { subtitleMenuOpen = it },
+                    onSubtitleTrackSelected = { index ->
+                        solidPlayer.selectSubtitleTrack(index)
+                        // 手动选择后不再接受自动套用，尊重用户的显式表达
+                        subtitleAutoApplied = true
+                    },
+                    onSubtitleOff = {
+                        solidPlayer.disableSubtitles()
+                        subtitleAutoApplied = true
+                    },
+                    onNextEpisode = goToNextEpisode,
+                    onSpeedMenuOpenChange = { speedMenuOpen = it },
+                    onSpeedSelected = viewModel::setSpeed,
+                    isFullscreen = orientationMode.isFullscreen,
+                    onToggleFullscreen = { orientationMode = orientationMode.toggle() },
+                )
+            }
+
+            if (accelerating) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(color = Color(0x99000000), shape = RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
                     Text(
-                        text = "${formatTime(preview.positionMs)} / ${formatTime(durationMs)}",
+                        text = "${formatSpeed(LONG_PRESS_SPEED)} 加速中",
                         color = Color.White,
-                        fontSize = 15.sp,
-                    )
-                    Text(
-                        text = formatDelta(preview.deltaMs),
-                        color = if (preview.deltaMs >= 0L) SeekForward else SeekBackward,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                     )
                 }
             }
-        }
 
-        // 弹幕侧的异常提示：只在控制层可见时出现，避免长时间遮挡画面
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            OverlayBanner(
-                state = state,
-                onRetry = viewModel::retryDanmaku,
-                modifier = Modifier.padding(top = 64.dp),
+            // 横滑调进度的浮层：位置与「加速中」一致，形态也一致。
+            // 必须给出**目标时间**而不是只给一个偏移量 —— 隔几分钟调一次时轴，
+            // 用户需要知道「松手会跳到哪儿」，否则只能靠试。
+            seekPreview?.let { preview ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(color = Color(0xCC000000), shape = RoundedCornerShape(8.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "${formatTime(preview.positionMs)} / ${formatTime(durationMs)}",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                        )
+                        Text(
+                            text = formatDelta(preview.deltaMs),
+                            color = if (preview.deltaMs >= 0L) SeekForward else SeekBackward,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+
+            // 弹幕侧的异常提示：只在控制层可见时出现，避免长时间遮挡画面
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                OverlayBanner(
+                    state = state,
+                    onRetry = viewModel::retryDanmaku,
+                    modifier = Modifier.padding(top = 64.dp),
+                )
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 104.dp),
+            )
+
+            // 播放设置面板放在本 Box 的**最后一个子项**（也就是最上层）：
+            // 它要盖住画面、盖住控制栏，并且面板外侧的点击层要能挡住下层所有手势
+            PlaySettingsPanel(
+                visible = showSettings,
+                prefs = state.danmakuPrefs,
+                subtitlePrefs = state.subtitlePrefs,
+                blockedCount = state.blockedCount,
+                offsetMs = state.offsetMs,
+                onAlphaChange = viewModel::setAlphaPercent,
+                onTextScaleChange = viewModel::setTextScalePercent,
+                onScrollSecondsChange = viewModel::setScrollSeconds,
+                onStrokeWidthChange = viewModel::setStrokeWidthDp,
+                onDisplayAreaChange = viewModel::setDisplayAreaPercent,
+                onSubtitleTextSizeChange = viewModel::setSubtitleTextSizeSp,
+                onSubtitleOutlineChange = viewModel::setSubtitleOutlineEnabled,
+                // 滑杆松手 / 开关切换 / 面板关闭时落库。拖动过程中只改内存，见 PlayerViewModel 里的说明。
+                onCommitStyle = viewModel::persistDanmakuStyle,
+                onCommitSubtitleStyle = viewModel::persistSubtitleStyle,
+                onApplyBlockRules = viewModel::applyBlockRules,
+                onNudgeOffset = viewModel::nudgeOffset,
+                onResetOffset = viewModel::resetOffset,
+                onReset = viewModel::resetStyles,
+                onDismiss = dismissSettings,
             )
         }
-
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 104.dp),
-        )
-
-        // 播放设置面板放在本 Box 的**最后一个子项**（也就是最上层）：
-        // 它要盖住画面、盖住控制栏，并且面板外侧的点击层要能挡住下层所有手势
-        PlaySettingsPanel(
-            visible = showSettings,
-            prefs = state.danmakuPrefs,
-            subtitlePrefs = state.subtitlePrefs,
-            blockedCount = state.blockedCount,
-            offsetMs = state.offsetMs,
-            onAlphaChange = viewModel::setAlphaPercent,
-            onTextScaleChange = viewModel::setTextScalePercent,
-            onScrollSecondsChange = viewModel::setScrollSeconds,
-            onStrokeWidthChange = viewModel::setStrokeWidthDp,
-            onDisplayAreaChange = viewModel::setDisplayAreaPercent,
-            onSubtitleTextSizeChange = viewModel::setSubtitleTextSizeSp,
-            onSubtitleOutlineChange = viewModel::setSubtitleOutlineEnabled,
-            // 滑杆松手 / 开关切换 / 面板关闭时落库。拖动过程中只改内存，见 PlayerViewModel 里的说明。
-            onCommitStyle = viewModel::persistDanmakuStyle,
-            onCommitSubtitleStyle = viewModel::persistSubtitleStyle,
-            onApplyBlockRules = viewModel::applyBlockRules,
-            onNudgeOffset = viewModel::nudgeOffset,
-            onResetOffset = viewModel::resetOffset,
-            onReset = viewModel::resetStyles,
-            onDismiss = dismissSettings,
-        )
     }
 }
 
@@ -1239,7 +1230,7 @@ private fun PlayerProgressBar(
 ) {
     val trackColor = Color(0x59FFFFFF)
     val bufferedColor = Color(0x99FFFFFF)
-    val accent = Accent
+    val accent = Overlay.Accent
     val thumbRadius = if (enabled) 6.5f else 0f
 
     Canvas(
@@ -1404,7 +1395,7 @@ private fun DanmakuToggle(enabled: Boolean, compact: Boolean, onClick: () -> Uni
         DanmakuScreenIcon(
             badge = DanmakuGlyphBadge.Check,
             frameTint = if (enabled) Color.White else Color(0x99FFFFFF),
-            badgeTint = if (enabled) Accent else Color(0x59FFFFFF),
+            badgeTint = if (enabled) Overlay.Accent else Color(0x59FFFFFF),
             compact = compact,
         )
     }
@@ -1455,7 +1446,11 @@ private fun SubtitleTrackButton(
                         text = {
                             Text(
                                 text = track.label,
-                                color = if (track.selected) Accent else MaterialTheme.colorScheme.onSurface,
+                                color = if (track.selected) {
+                                    Overlay.Accent
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         },
                         onClick = {
@@ -1531,7 +1526,7 @@ private fun SpeedButton(
                         Text(
                             text = formatSpeed(option),
                             color = if (option == speed) {
-                                Accent
+                                Overlay.Accent
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
@@ -1572,7 +1567,9 @@ private fun toggleContentPadding(compact: Boolean): PaddingValues = if (compact)
  *    否则在滑杆上长按会连带触发 3 倍速；
  * 3. 点面板外侧任意位置收起 —— 那层点击层覆盖全屏，因此它必须是最上层，且只能在面板打开时存在。
  *
- * 面板永远盖在画面上，所以配色**不跟随 App 主题**，固定深底白字。
+ * 面板永远盖在画面上，所以配色**不跟应用的明暗模式走**：整页包在
+ * [com.solidplayer.ui.theme.LocalOverlayColorScheme]（当前色板的深色档）里，
+ * 组件一律用它的角色上色（见 [Overlay]）。
  */
 @Composable
 private fun PlaySettingsPanel(
@@ -1627,7 +1624,7 @@ private fun PlaySettingsPanel(
                 modifier = Modifier
                     .width(panelWidth)
                     .fillMaxHeight()
-                    .background(PanelBackground)
+                    .background(Overlay.Background)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(top = 12.dp, bottom = 28.dp),
@@ -1638,10 +1635,10 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("弹幕与字幕", color = Color.White, fontSize = 15.sp)
+                    Text("弹幕与字幕", color = Overlay.Label, fontSize = 15.sp)
                     TextButton(
                         onClick = onReset,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Accent),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
                     ) {
                         Text("重置", fontSize = 13.sp)
                     }
@@ -1688,7 +1685,7 @@ private fun PlaySettingsPanel(
                 Text(
                     text = "弹幕只铺在画面上部这块区域里。调小它 → 可用轨道变少 → " +
                         "挤不进来的弹幕会被丢掉，是把「弹幕太密、挡画面」压下去最直接的一项。",
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
 
@@ -1704,7 +1701,7 @@ private fun PlaySettingsPanel(
 
                 Text(
                     text = "滚动时长越长，弹幕飘得越慢、同屏条数越多。",
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
 
@@ -1723,7 +1720,7 @@ private fun PlaySettingsPanel(
                 )
                 Text(
                     text = "黑边是白色弹幕落在亮背景上时的兜底；拖到最左（实心）就只剩文字本身。",
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
 
@@ -1735,10 +1732,10 @@ private fun PlaySettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("时轴偏移", color = PanelLabel, fontSize = 13.sp)
+                    Text("时轴偏移", color = Overlay.Label, fontSize = 13.sp)
                     Text(
                         text = formatOffset(offsetMs),
-                        color = Accent,
+                        color = Overlay.Accent,
                         fontSize = 13.sp,
                     )
                 }
@@ -1750,23 +1747,21 @@ private fun PlaySettingsPanel(
                     Button(
                         onClick = { onNudgeOffset(-OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
-                        colors = PanelButtonColors,
                         contentPadding = PaddingValues(horizontal = 4.dp),
                     ) { Text("−0.5s", fontSize = 12.sp) }
                     Button(
                         onClick = { onNudgeOffset(OFFSET_STEP_MS) },
                         modifier = Modifier.weight(1f),
-                        colors = PanelButtonColors,
                         contentPadding = PaddingValues(horizontal = 4.dp),
                     ) { Text("+0.5s", fontSize = 12.sp) }
                     TextButton(
                         onClick = onResetOffset,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Accent),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
                     ) { Text("归零", fontSize = 12.sp) }
                 }
                 Text(
                     text = "偏移量按集保存，下次打开自动生效。",
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
 
@@ -1779,7 +1774,6 @@ private fun PlaySettingsPanel(
                     placeholder = { Text("前排\n看过的都懂\n/^\\d+$/  ← 斜杠包裹表示正则") },
                     minLines = 3,
                     maxLines = 6,
-                    colors = PanelTextFieldColors,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 88.dp),
@@ -1793,13 +1787,12 @@ private fun PlaySettingsPanel(
                     Button(
                         onClick = { onApplyBlockRules(rulesDraft) },
                         modifier = Modifier.weight(1f),
-                        colors = PanelButtonColors,
                     ) {
                         Text("应用屏蔽词", fontSize = 13.sp)
                     }
                     TextButton(
                         onClick = onReset,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Accent),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Overlay.Accent),
                     ) { Text("恢复默认", fontSize = 12.sp) }
                 }
 
@@ -1809,7 +1802,7 @@ private fun PlaySettingsPanel(
                     } else {
                         "普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。"
                     },
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
 
@@ -1835,10 +1828,10 @@ private fun PlaySettingsPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("描边", color = PanelLabel, fontSize = 13.sp)
+                        Text("描边", color = Overlay.Label, fontSize = 13.sp)
                         Text(
                             text = if (subtitlePrefs.outlineEnabled) "细黑边" else "关（纯白字）",
-                            color = PanelHint,
+                            color = Overlay.Hint,
                             fontSize = 11.sp,
                         )
                     }
@@ -1848,13 +1841,12 @@ private fun PlaySettingsPanel(
                             onSubtitleOutlineChange(it)
                             onCommitSubtitleStyle()
                         },
-                        colors = PanelSwitchColors,
                     )
                 }
                 Text(
                     text = "字幕固定为白字、无黑底方块（不再跟随字幕文件自带的样式）；" +
                         "描边的粗细由播放器内置字幕层决定，这里只能选有没有。",
-                    color = PanelHint,
+                    color = Overlay.Hint,
                     fontSize = 11.sp,
                 )
             }
@@ -1870,7 +1862,7 @@ private fun SectionDivider() {
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .height(1.dp)
-            .background(PanelDivider),
+            .background(Overlay.Divider),
     )
 }
 
@@ -1879,14 +1871,14 @@ private fun SectionDivider() {
 private fun SectionTitle(text: String) {
     Text(
         text = text,
-        color = Color.White,
+        color = Overlay.Label,
         fontSize = 12.sp,
         modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
     )
 }
 
 /**
- * 带标题与数值的滑杆（面板内专用，配色固定为深底白字）。
+ * 带标题与数值的滑杆（面板内专用）。
  *
  * [onChangeFinished] 挂在 `Slider` 的 `onValueChangeFinished` 上（松手时才回调），
  * 用来把「拖动中的每帧改动」和「落库」分开 —— 前者只改内存，后者一次写盘。
@@ -1906,19 +1898,14 @@ private fun LabeledSlider(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, color = PanelLabel, fontSize = 13.sp)
-            Text(text = valueText, color = Accent, fontSize = 13.sp)
+            Text(label, color = Overlay.Label, fontSize = 13.sp)
+            Text(text = valueText, color = Overlay.Accent, fontSize = 13.sp)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             onValueChangeFinished = onChangeFinished,
             valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = Accent,
-                activeTrackColor = Accent,
-                inactiveTrackColor = Color(0x40FFFFFF),
-            ),
         )
     }
 }

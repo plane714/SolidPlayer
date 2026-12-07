@@ -4,11 +4,14 @@
         窗口层配色。
 
         这些值只服务「Activity 窗口自己画的那几块像素」：状态栏/导航栏底色，以及
-        Compose 首帧之前的 windowBackground。内容的真源仍然是 ui/theme/Theme.kt 的
+        Compose 首帧之前的 windowBackground。内容的真源仍然是 ui/theme/Color.kt 的
         LightColors/DarkColors —— 两边必须保持一致，否则会出现状态栏与内容区
         颜色对不上、或冷启动闪一下异色。
 
         深色值见 values-night/colors.xml。
+
+        注意：这份只按**系统**深浅色给一份。用户在设置里手动指定明暗、或开了动态取色时，
+        它对不上真实配色 —— 那种情况由 Theme.kt 的 SideEffect 在运行时把窗口底色改掉。
     -->
-    <color name="app_window_background">#FFF7F8FB</color>
+    <color name="app_window_background">#FFFAF8FF</color>
 </resources>
