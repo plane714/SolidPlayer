@@ -14,7 +14,6 @@
     <!-- 通用：按钮与动作 -->
     <string name="common_cancel">取消</string>
     <string name="common_close">关闭</string>
-    <string name="common_retry">重试</string>
     <string name="common_search">搜索</string>
     <string name="common_settings">设置</string>
     <string name="common_rescan">重新扫描</string>
@@ -42,7 +41,7 @@
     <string name="settings_group_playback_appearance">播放与外观</string>
     <string name="settings_group_credentials_cache">凭据与缓存</string>
     <string name="settings_subtitle_default_language_summary">默认字幕语言：%1$s</string>
-    <string name="settings_danmaku_summary_on">已开启 · 透明度 %1$d%%</string>
+    <string name="settings_danmaku_summary_on">已开启 · 不透明度 %1$d%%</string>
     <string name="settings_danmaku_summary_off">已关闭</string>
     <string name="settings_credentials_configured">已配置</string>
     <string name="settings_credentials_not_configured">未配置（无法识别 / 拉取弹幕）</string>
@@ -60,8 +59,11 @@
 
     <!-- 字幕 -->
     <string name="settings_subtitle_default_language_title">默认字幕语言</string>
-    <string name="settings_subtitle_default_language_desc">打开视频时，优先自动选中的内嵌字幕轨道所用的语言。默认简体中文（sc）。片源没有匹配语言的字幕时，保留视频自带的第一条字幕。</string>
+    <string name="settings_subtitle_default_language_desc">打开视频时，优先自动选中的字幕轨道（含内嵌与同目录外挂）所用的语言。默认简体中文（sc）。片源没有匹配语言的字幕时，保留播放器默认字幕。</string>
     <string name="settings_subtitle_style_title">字幕样式</string>
+    <string name="subtitle_ass_native_label">ASS 特效原样渲染</string>
+    <string name="subtitle_ass_native_on">保留 ASS 字体、颜色、位置与动效特效</string>
+    <string name="subtitle_ass_native_off">已关闭 · 按统一白字与字号渲染</string>
     <string name="common_text_size_label">字号</string>
     <string name="subtitle_outline_label">描边</string>
     <string name="subtitle_outline_on">细黑边</string>
@@ -69,9 +71,17 @@
 
     <!-- 弹幕 -->
     <string name="settings_danmaku_enabled_label">显示弹幕</string>
-    <string name="settings_danmaku_state_on">开启</string>
-    <string name="settings_danmaku_state_off">关闭</string>
-    <string name="danmaku_alpha_label">透明度</string>
+    <string name="settings_danmaku_state_on">开启（关闭时打开视频不发起弹幕请求）</string>
+    <string name="settings_danmaku_state_off">已关闭（打开视频不发起识别或拉取请求）</string>
+    <string name="settings_danmaku_identify_section_title">识别与请求策略</string>
+    <string name="settings_danmaku_identify_mode_title">自动识别时机</string>
+    <string name="settings_danmaku_identify_mode_on_play">播放时自动</string>
+    <string name="settings_danmaku_identify_mode_manual">仅手动</string>
+    <string name="settings_danmaku_identify_mode_desc_on_play">点开视频且开启弹幕时自动匹配一次，结果会缓存避免重复请求。</string>
+    <string name="settings_danmaku_identify_mode_desc_manual">打开视频不发起任何自动识别请求，完全由你在媒体库或播放面板手动触发。</string>
+    <string name="settings_danmaku_skip_non_anime_title">智能跳过非影视视频</string>
+    <string name="settings_danmaku_skip_non_anime_desc">相机拍摄、录屏、社交目录与不足 1 分钟的视频不自动请求弹幕库；文件仍正常显示并支持手动匹配。</string>
+    <string name="danmaku_alpha_label">不透明度</string>
     <string name="danmaku_percent_value">%1$d%%</string>
     <string name="danmaku_display_area_label">显示区域</string>
     <string name="danmaku_display_area_full">整屏</string>
@@ -92,7 +102,7 @@
     <string name="settings_credentials_test_connection">测试连接</string>
     <string name="settings_credentials_save">保存</string>
     <string name="settings_credentials_clear">清除凭据</string>
-    <string name="settings_credentials_privacy_desc">凭据只保存在本机应用私有目录，且不参与系统备份；AppSecret 不会写入 APK，也不会打进任何日志。</string>
+    <string name="settings_credentials_privacy_desc">凭据只保存在本机应用私有目录，且不参与系统备份；AppSecret 不会写入 APK，也不会打进任何日志。弹弹play 开放平台对调用频率敏感，应用已启用本地缓存、负缓存与防重复请求机制以保护配额。</string>
     <string name="settings_credentials_status_configured">状态：已配置</string>
     <string name="settings_credentials_status_not_configured">状态：未配置</string>
     <string name="settings_credentials_status_configured_desc">文件识别与弹幕拉取已可用。</string>
@@ -112,7 +122,16 @@
     <string name="settings_cache_refresh_stats">刷新缓存统计</string>
     <string name="settings_danmaku_cache_empty_desc">暂无缓存。播放过的剧集会把弹幕存在本地，减少重复请求。</string>
     <string name="settings_danmaku_cache_clear">清理缓存</string>
-    <string name="settings_danmaku_cache_desc">超过 24 小时的缓存会在应用启动时自动清理；没有弹幕的剧集结果会保留 7 天，避免反复请求。</string>
+    <string name="settings_danmaku_cache_desc">已完结剧集与无弹幕结果默认缓存 7 天，连载中番剧缓存 24 小时；过期旧缓存会在本地保留 30 天作为断网或限流兜底，超期后于启动时自动回收。</string>
+    <string name="settings_not_found_cache_title">未匹配记忆</string>
+    <string name="settings_not_found_cache_empty">暂无未匹配记忆</string>
+    <plurals name="settings_not_found_cache_summary">
+        <item quantity="other">%1$d 个视频已记忆为无匹配</item>
+    </plurals>
+    <string name="settings_not_found_cache_desc">已查过但未匹配到弹幕库的视频会记忆 7 天，期间不再自动向弹弹play 发请求。若你刚重命名了一批文件，或新番弹幕库刚补录上线，可点击重置。</string>
+    <string name="settings_not_found_cache_reset">重置未匹配记忆</string>
+    <string name="settings_hint_not_found_cache_cleared">已重置 %1$d 个视频的未匹配记忆</string>
+    <string name="settings_hint_no_not_found_cache">没有可重置的未匹配记忆</string>
     <plurals name="settings_danmaku_cache_summary">
         <item quantity="other">%1$d 个剧集 · %2$s</item>
     </plurals>
@@ -164,9 +183,11 @@
     <string name="player_cd_exit_fullscreen">退出全屏</string>
     <string name="player_cd_next_episode">下一集</string>
     <string name="player_cd_next_episode_title">下一集：%1$s</string>
+    <!-- 加载中：画面上的转圈指示 -->
+    <string name="player_cd_loading">正在加载视频</string>
 
     <!-- 播放页 / 字幕轨道菜单 -->
-    <string name="player_subtitle_menu_empty">本视频没有内嵌字幕</string>
+    <string name="player_subtitle_menu_empty">本视频没有可用字幕</string>
     <string name="player_subtitle_menu_off">关闭字幕</string>
 
     <!-- 播放页 / 画面浮层 -->
@@ -176,13 +197,20 @@
 
     <!-- 播放设置面板 / 标题与分组 -->
     <string name="player_panel_title">弹幕与字幕</string>
+    <string name="player_panel_source_title">弹幕状态</string>
+    <string name="player_panel_source_matched_unknown">已匹配弹幕库（ID %1$d）</string>
+    <string name="player_panel_source_retry_identify">立即尝试识别</string>
+    <string name="player_panel_source_refresh">刷新弹幕</string>
+    <string name="player_panel_source_identifying">正在识别弹幕库…</string>
+    <string name="player_panel_source_candidates_title">找到多个候选（点击直接绑定，无需重新联网）</string>
+    <string name="player_panel_source_bound">已绑定：%1$s</string>
 
     <!-- 播放设置面板 / 弹幕样式 -->
     <string name="player_panel_display_area_hint">弹幕只铺在画面上部这块区域里。调小它 → 可用轨道变少 → 挤不进来的弹幕会被丢掉，是把「弹幕太密、挡画面」压下去最直接的一项。</string>
     <string name="player_panel_scroll_seconds_value">%1$.1fs</string>
     <string name="player_panel_scroll_seconds_hint">滚动时长越长，弹幕飘得越慢、同屏条数越多。</string>
     <string name="player_panel_stroke_width_value">%1$.1fdp</string>
-    <string name="player_panel_stroke_width_hint">黑边是白色弹幕落在亮背景上时的兜底；拖到最左（实心）就只剩文字本身。</string>
+    <string name="player_panel_stroke_width_hint">默认轻描边配柔光投影，兼顾亮背景可读性与通透感；拖到最左（实心）仅保留文字本身。</string>
 
     <!-- 播放设置面板 / 时轴偏移 -->
     <string name="player_panel_offset_label">时轴偏移</string>
@@ -195,12 +223,20 @@
     <string name="danmaku_block_rules_desc_blocked">当前已屏蔽 %1$d 条。普通词按「包含」匹配，/斜杠包裹/ 的按正则匹配。</string>
 
     <!-- 播放设置面板 / 字幕样式 -->
-    <string name="player_panel_subtitle_hint">字幕固定为白字、无黑底方块（不再跟随字幕文件自带的样式）；描边的粗细由播放器内置字幕层决定，这里只能选有没有。</string>
+    <string name="player_panel_subtitle_hint">字号与描边用于 SRT / VTT 字幕，以及关闭「ASS 特效原样渲染」后的纯文本模式（白字无黑底）。</string>
+    <string name="player_panel_subtitle_ass_active_hint">当前字幕正以 ASS 原生特效渲染；如需统一字号与白字描边，可关闭上方「ASS 特效原样渲染」。</string>
 
     <!-- 播放页 / 弹幕状态（顶栏副标题与提示条，来自 ViewModel） -->
     <string name="player_status_preparing">正在准备…</string>
     <string name="player_status_identifying">正在识别弹幕库…</string>
     <string name="player_status_loading">正在加载弹幕…</string>
+    <string name="player_status_reloading">正在刷新弹幕…</string>
+    <string name="player_status_danmaku_disabled">弹幕已关闭</string>
+    <string name="player_status_manual_only">未识别 · 仅手动模式</string>
+    <string name="player_status_skipped_non_anime">非影视视频 · 已跳过自动识别</string>
+    <string name="player_status_ignored">已标记为无弹幕</string>
+    <string name="player_status_ambiguous">有多个候选弹幕库 · 可在媒体库确认</string>
+    <string name="player_status_rate_limited">弹弹play 请求频繁 · 暂按无弹幕播放</string>
     <string name="player_status_credential_missing">尚未配置弹弹play 凭据，本次按无弹幕播放</string>
     <string name="player_status_no_match">未找到匹配的弹幕库 · 可在媒体库手动匹配</string>
     <string name="player_status_none">无弹幕</string>
@@ -211,11 +247,15 @@
     <string name="player_status_danmaku_count_blocked">弹幕 %1$d 条（已屏蔽 %2$d 条）</string>
     <string name="player_status_danmaku_count_cache">弹幕 %1$d 条 · 本地缓存</string>
     <string name="player_status_danmaku_count_blocked_cache">弹幕 %1$d 条（已屏蔽 %2$d 条） · 本地缓存</string>
+    <string name="player_status_danmaku_count_stale">弹幕 %1$d 条 · 本地旧缓存</string>
+    <string name="player_status_danmaku_count_blocked_stale">弹幕 %1$d 条（已屏蔽 %2$d 条） · 本地旧缓存</string>
     <string name="player_episode_label">第 %1$s 集 / 共 %2$d 集</string>
 
     <!-- 播放页 / 错误提示（snackbar，来自 ViewModel） -->
     <string name="player_error_media_not_found">找不到该媒体记录</string>
     <string name="player_error_auth_failed">AppId 或 AppSecret 有误，请前往设置检查</string>
+    <string name="player_error_rate_limited">弹弹play 请求过于频繁，请 %1$d 秒后再试</string>
+    <string name="player_error_reload_cooldown">刚刚已刷新过弹幕，请 %1$d 秒后再试</string>
     <string name="player_error_load_failed">拉取弹幕失败：%1$s，已按无弹幕播放</string>
     <string name="player_error_video_unavailable">无法初始化这个视频，请返回后重试</string>
 
@@ -230,13 +270,22 @@
     <string name="common_local_file">本地文件：%1$s</string>
     <string name="common_credentials_missing">尚未配置弹弹play 凭据，请先前往设置填写 AppId / AppSecret</string>
     <string name="common_credentials_auth_failed">AppId 或 AppSecret 有误，请前往设置重新填写</string>
+    <string name="common_rate_limited">弹弹play 请求过于频繁，请 %1$d 秒后再试</string>
 
-    <!-- 媒体库首页 / 顶栏与溢出菜单 -->
-    <string name="library_title">文件夹</string>
-    <string name="library_menu_identify_all">识别全部待识别</string>
-    <string name="library_menu_reidentify_all">重新识别全部</string>
-    <plurals name="library_menu_retry_failed">
-        <item quantity="other">只重试失败的 %1$d 个</item>
+    <!-- 媒体库首页 / 顶栏与文件搜索 -->
+    <string name="library_title">Solidplayer</string>
+    <string name="library_search_placeholder">搜索视频文件…</string>
+    <string name="library_search_cd_clear">清空搜索</string>
+    <string name="library_search_cd_open_folder">打开所在文件夹</string>
+    <string name="library_search_idle_title">搜索视频文件</string>
+    <plurals name="library_search_idle_subtitle_count">
+        <item quantity="other">在 %1$d 个本地视频中按文件名、作品名或文件夹查找</item>
+    </plurals>
+    <string name="library_search_idle_subtitle_empty">输入文件名或文件夹名查找本地视频</string>
+    <string name="library_search_empty_title">没有找到匹配的文件</string>
+    <string name="library_search_empty_subtitle">换个关键词试试，或返回主页下拉刷新扫描新视频</string>
+    <plurals name="library_search_result_count">
+        <item quantity="other">找到 %1$d 个文件</item>
     </plurals>
     <string name="library_menu_cancel_identify">取消识别</string>
 
@@ -262,6 +311,10 @@
     <string name="library_banner_credential_subtitle">本地扫描与播放不受影响</string>
     <string name="library_banner_credential_action">去设置</string>
     <string name="library_banner_degraded">当前系统不允许遍历目录（Android 10 的分区存储限制），只能列出系统媒体库已索引的视频，结果可能不全。</string>
+    <string name="library_banner_rate_limited_title">弹弹play 请求频率受限</string>
+    <string name="library_banner_rate_limited_desc">自动识别已暂停，约 %1$d 秒后恢复。本地播放与已缓存弹幕不受影响。</string>
+    <string name="library_identify_progress_running">正在识别弹幕库（%1$d / %2$d）…</string>
+    <string name="library_identify_progress_preparing">正在准备与计算文件指纹…</string>
 
     <!-- 媒体库首页 / 空态 -->
     <string name="library_empty_scanning">正在扫描手机里的视频…</string>
@@ -277,16 +330,29 @@
     <string name="folder_name_fallback">文件夹</string>
     <string name="folder_cd_identify">识别本目录</string>
     <string name="folder_action_identify">识别本目录</string>
+    <string name="folder_menu_pick_cached_candidates">选择匹配候选（%1$d 个·免联网）</string>
     <string name="folder_menu_identify">识别 / 手动匹配</string>
+    <string name="folder_menu_mark_ignored">标记为无弹幕（不再自动识别）</string>
+    <string name="folder_menu_restore_auto">恢复自动识别</string>
     <string name="folder_menu_delete_original">删除原文件</string>
     <string name="folder_row_new_badge">NEW</string>
+    <string name="folder_badge_danmaku_count">弹幕 %1$s</string>
+    <string name="folder_badge_danmaku_empty">暂无弹幕</string>
+    <string name="folder_badge_matched">已匹配</string>
+    <string name="folder_badge_candidates_count">%1$d 个候选</string>
+    <string name="folder_badge_ambiguous">待选候选</string>
+    <string name="folder_badge_not_found">无匹配</string>
+    <string name="folder_badge_skipped_auto">已跳过</string>
+    <string name="folder_badge_ignored">已忽略</string>
+    <string name="folder_message_marked_ignored">已标记为无弹幕，不再自动请求弹幕库</string>
+    <string name="folder_message_restored_auto">已恢复自动识别</string>
 
     <!-- 文件夹详情页 / 计数栏 -->
     <plurals name="folder_count_pending">
-        <item quantity="other">%1$d 个视频 · %2$d 个待识别</item>
+        <item quantity="other">%1$d 个视频 · 已匹配 %2$d · 待识别 %3$d</item>
     </plurals>
     <plurals name="folder_count_all_identified">
-        <item quantity="other">%1$d 个视频 · 全部已识别</item>
+        <item quantity="other">%1$d 个视频 · 已匹配 %2$d</item>
     </plurals>
 
     <!-- 文件夹详情页 / 空态 -->

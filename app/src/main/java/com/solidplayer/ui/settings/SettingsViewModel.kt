@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
 import com.solidplayer.core.data.credential.DandanplayCredentials
 import com.solidplayer.core.data.network.ApiResult
+import com.solidplayer.core.data.preference.AutoIdentifyMode
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferenceStore
 import com.solidplayer.core.data.preference.DanmakuPreferences
@@ -18,6 +19,7 @@ import com.solidplayer.core.data.preference.ThemePreferences
 import com.solidplayer.R
 import com.solidplayer.core.data.repository.DanmakuCacheStats
 import com.solidplayer.core.data.repository.DanmakuRepository
+import com.solidplayer.core.data.repository.MediaRepository
 import com.solidplayer.ui.common.ThumbnailCacheStats
 import com.solidplayer.ui.common.ThumbnailCacheStore
 import com.solidplayer.ui.common.UiText
@@ -48,6 +50,9 @@ data class SettingsUiState(
     val cacheStats: DanmakuCacheStats = DanmakuCacheStats(),
     val clearingCache: Boolean = false,
     val confirmClearCache: Boolean = false,
+    /** 已记忆的「无匹配」视频数（7 天内不再自动发请求） */
+    val notFoundCount: Int = 0,
+    val clearingNotFound: Boolean = false,
     /** 缩略图缓存概况（文件列表缩略图的落盘缓存）。 */
     val thumbnailStats: ThumbnailCacheStats = ThumbnailCacheStats(),
     val clearingThumbnailCache: Boolean = false,
@@ -82,6 +87,7 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     private val credentialRepository: DandanplayCredentialRepository,
     private val danmakuRepository: DanmakuRepository,
+    private val mediaRepository: MediaRepository,
     private val danmakuStore: DanmakuPreferenceStore,
     private val subtitleStore: SubtitlePreferenceStore,
     private val themeStore: ThemePreferenceStore,
@@ -214,6 +220,11 @@ class SettingsViewModel @Inject constructor(
         _state.update { it.copy(subtitlePrefs = it.subtitlePrefs.copy(outlineEnabled = enabled)) }
     }
 
+    fun setAssNativeStyleEnabled(enabled: Boolean) {
+        _state.update { it.copy(subtitlePrefs = it.subtitlePrefs.copy(assNativeStyleEnabled = enabled)) }
+        viewModelScope.launch { subtitleStore.setAssNativeStyleEnabled(enabled) }
+    }
+
     /** 字幕样式落库（字号 / 描边；不含默认语言，那一项选中即写）。 */
     fun persistSubtitleStyle() {
         val prefs = _state.value.subtitlePrefs
@@ -234,6 +245,16 @@ class SettingsViewModel @Inject constructor(
     fun setDanmakuEnabled(enabled: Boolean) {
         _state.update { it.copy(danmakuPrefs = it.danmakuPrefs.copy(enabled = enabled)) }
         viewModelScope.launch { danmakuStore.setEnabled(enabled) }
+    }
+
+    fun setAutoIdentifyMode(mode: AutoIdentifyMode) {
+        _state.update { it.copy(danmakuPrefs = it.danmakuPrefs.copy(autoIdentifyMode = mode)) }
+        viewModelScope.launch { danmakuStore.setAutoIdentifyMode(mode) }
+    }
+
+    fun setSkipNonAnimeAutoIdentify(enabled: Boolean) {
+        _state.update { it.copy(danmakuPrefs = it.danmakuPrefs.copy(skipNonAnimeAutoIdentify = enabled)) }
+        viewModelScope.launch { danmakuStore.setSkipNonAnimeAutoIdentify(enabled) }
     }
 
     fun setAlphaPercent(percent: Int) {
@@ -323,7 +344,28 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val stats = runCatching { danmakuRepository.cacheStats() }
                 .getOrDefault(DanmakuCacheStats())
-            _state.update { it.copy(cacheStats = stats) }
+            val notFound = runCatching { mediaRepository.countNotFound() }.getOrDefault(0)
+            _state.update { it.copy(cacheStats = stats, notFoundCount = notFound) }
+        }
+    }
+
+    fun clearNotFoundNegativeCache() {
+        if (_state.value.clearingNotFound) return
+        _state.update { it.copy(clearingNotFound = true) }
+        viewModelScope.launch {
+            val cleared = runCatching { mediaRepository.clearNotFoundNegativeCache() }.getOrDefault(0)
+            val remaining = runCatching { mediaRepository.countNotFound() }.getOrDefault(0)
+            _state.update {
+                it.copy(
+                    clearingNotFound = false,
+                    notFoundCount = remaining,
+                    hint = if (cleared > 0) {
+                        UiText.res(R.string.settings_hint_not_found_cache_cleared, cleared)
+                    } else {
+                        UiText.res(R.string.settings_hint_no_not_found_cache)
+                    },
+                )
+            }
         }
     }
 
