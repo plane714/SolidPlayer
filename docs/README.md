@@ -2,7 +2,7 @@
 
 > 所有工程设计、UI 规范、开发避坑、长期维护规划与版本记录均统一收口于 `docs/` 目录，遵循**单一事实来源（SSOT）**原则。
 >
-> 当前基线版本：`0.5.20`（`versionCode = 31`）｜ 最后核对：2026-12-08
+> 当前基线版本：`0.5.20`（`versionCode = 31`）｜ 最后核对：2026-12-09
 
 ---
 
@@ -16,7 +16,7 @@
 | [`MAINTENANCE.md`](./MAINTENANCE.md) | **长期维护规划与技术债路线图** | 清理技术债、评估架构拆分与依赖升级、执行发版与文档同步 SOP、规划后续功能迭代 |
 | [`CHANGELOG.md`](./CHANGELOG.md) | **完整版本变更日志** | 查看各版本发布记录与早期 P0–P10 演进里程碑 |
 
-仓库根目录仅保留面向外部读者与 Git 首页的 [`README.md`](../README.md) 和 [`LICENSE`](../LICENSE)。
+仓库根目录保留 AI 永久记忆规则 [`AGENTS.md`](../AGENTS.md)，以及面向外部读者与 Git 首页的 [`README.md`](../README.md) 和 [`LICENSE`](../LICENSE)。
 
 ---
 
@@ -34,4 +34,4 @@
 | 主题令牌、共享组件、UI 交互规范或 M3E 依赖变化 | `DESIGN_SPEC.md` + `CHANGELOG.md` |
 | 构建参数、Gradle/AGP/JDK 约束、发布脚本或新发现的隐蔽踩坑 | `DEVELOPMENT.md` |
 | 清理技术债、引入新待办或调整架构路线 | `MAINTENANCE.md` |
-| 每次递增 `versionName` / `versionCode` 发布新版本 | `CHANGELOG.md`（若核心特性变化，同步更新根 `README.md`） |
+| 每次递增 `versionName` / `versionCode` 发布新版本 | `CHANGELOG.md`（若核心特性变化，同步更新根 `README.md`），**并必须提交一次本地 Git 仓库** |

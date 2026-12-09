@@ -2,7 +2,7 @@
 
 > 本文档面向长期演进与稳定维护，系统梳理当前审计发现的技术债、架构拆分触发条件、依赖升级纪律、日常维护 SOP 与后续功能路线。
 >
-> 当前基线：`0.5.20`（`versionCode = 31`）｜ 最后更新：2026-12-08
+> 当前基线：`0.5.20`（`versionCode = 31`）｜ 最后更新：2026-12-09
 
 ---
 
@@ -73,7 +73,7 @@
 2. **编码与单测**：同步补齐或更新对应 JVM 单测。
 3. **本地验证**：离线运行 `./gradlew.bat test --offline`（以及相关模块 `:app:assembleDebug --offline`）。
 4. **文档同步**：按 [`docs/README.md`](./README.md) 联动表原地更新文档，不在仓库内遗留临时截图、脚本或日志。
-5. **规范提交**：每完成一项独立任务即提交一次 Git commit，中文 message 采用 `<type>: <简明描述>`（`feat` / `fix` / `refactor` / `docs` / `chore` / `build` / `test`）。
+5. **规范提交**：每完成一项独立任务即提交一次 Git commit，且**每次迭代版本号（递增 `versionName` / `versionCode`）必须提交一次本地 Git 仓库**；中文 message 采用 `<type>: <简明描述>`（`feat` / `fix` / `refactor` / `docs` / `chore` / `build` / `test`）。
 
 ### 5.2 版本发布 Checklist
 
@@ -82,6 +82,7 @@
 - [ ] 使用 `scripts\build-release-and-publish.ps1` 构建并自动归档至 `E:\02code\0A 安装包\solidplayer-z\`
 - [ ] 核验签名证书与上一正式版一致（可覆盖升级不丢数据）
 - [ ] 在 [`CHANGELOG.md`](./CHANGELOG.md) 补齐本版本条目（版本号、`versionCode`、日期、变更摘要）
+- [ ] 完成本地 Git 提交（每次迭代版本号必须提交一次仓库，包含版本号变更与 `CHANGELOG.md` 更新）
 - [ ] 若改动涉及播放页/手势/权限，完成真机抽测：
   - 冷启动扫描、下拉刷新、全库搜索、置顶与拖拽排序；
   - 竖屏/横屏打开视频无首帧拉伸、切集正常、退后台自动暂停、系统媒体控件正常；
