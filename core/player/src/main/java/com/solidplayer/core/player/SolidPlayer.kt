@@ -2,57 +2,140 @@ package com.solidplayer.core.player
 
 import android.content.Context
 import android.net.Uri
+import android.view.View
+import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.factory.AssRenderersFactory
+import io.github.peerless2012.ass.media.type.AssRenderType
+import io.github.peerless2012.ass.media.widget.AssSubtitleView
 
-/** 一条**内嵌**字幕轨道（视频容器自带的，不含旁挂字幕文件）。 */
-data class EmbeddedSubtitleTrack(
-    /** 在单一字幕 TrackGroup 内的下标 */
+/** 一条可选字幕轨道（涵盖视频容器内嵌轨与同目录外挂字幕文件）。 */
+data class SubtitleTrackOption(
+    /** 在 `player.currentTracks.groups` 中的下标，用于精准定向对应的 TrackGroup */
+    val groupIndex: Int,
+    /** 在该 TrackGroup 内的下标 */
     val indexInGroup: Int,
-    /** 语言标记（来自容器元数据，可能是 `chi`/`eng` 这类码，也可能为空） */
+    /** 语言标记（来自容器元数据或外挂文件名后缀，如 `chi` / `sc` / `eng`，可能为空） */
     val language: String?,
     /**
-     * 展示用标签：**优先用字幕轨原来的名字**（容器里存的轨道标题，`Format.label`，
-     * 如「简体中文」「Signs & Songs」等原样照搬，不做翻译）；没有标题时退回语言码，
-     * 再没有才用 `字幕 N`。
+     * 展示用标签：**优先用轨道原名**（容器里的 `Format.label` 或外挂字幕标签）；
+     * 没有标题时退回语言码，再没有才用 `字幕 N`。
      */
     val label: String,
+    /** 是否为 ASS / SSA 格式（支持 libass 特效渲染） */
+    val isAss: Boolean,
+    /** 是否为外挂（旁挂）字幕文件 */
+    val isExternal: Boolean,
     /** 是否当前选中的轨道 */
     val selected: Boolean,
 )
 
 /**
- * Media3 ExoPlayer 的生命周期封装（文档 §3.3）。
+ * Media3 ExoPlayer + libass 生命周期封装（文档 §3.3）。
  *
- * P0 只做「单核 ExoPlayer」这一件事：创建、喂 URI、播放控制、释放。
- * 不引入 ijkplayer / libVLC —— 一个片源要对应三套 Seek/时钟/尺寸逻辑，P0 没有收益。
- *
- * 数据源默认支持 `content://`（SAF 拿到的 URI 就是这种），不需要额外配置。
+ * - 保持单核 Media3 ExoPlayer 架构，不引入 ijkplayer / libVLC；
+ * - 通过 `ass-media`（`AssRenderType.OVERLAY_CANVAS`）为 ASS / SSA 字幕提供完整的特效、排版、动效与 MKV 内嵌字体渲染；
+ * - 支持在「ASS 原生特效」与「统一纯文本样式」之间按偏好切换；
+ * - 支持同目录外挂字幕（`.ass` / `.ssa` / `.srt` / `.vtt`）及外置字体加载。
  */
+@OptIn(UnstableApi::class)
 class SolidPlayer(context: Context) {
 
     private val appContext: Context = context.applicationContext
 
-    val player: ExoPlayer = ExoPlayer.Builder(appContext)
-        // 拔耳机自动暂停，避免外放尴尬
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    private val assHandler: AssHandler = AssHandler(
+        renderType = AssRenderType.OVERLAY_CANVAS,
+        config = AssHandlerConfig(maxRenderPixels = MAX_ASS_RENDER_PIXELS),
+    )
+
+    private val subtitleParserFactory: SwitchableAssSubtitleParserFactory =
+        SwitchableAssSubtitleParserFactory(assHandler = assHandler, nativeAssEnabled = true)
+
+    private data class LoadedMediaRequest(
+        val uri: Uri,
+        val title: String?,
+        val subtitle: String?,
+        val externalSubtitles: List<ExternalSubtitleSource>,
+        val externalFonts: List<ExternalFontSource>,
+    )
+
+    private var lastLoadedRequest: LoadedMediaRequest? = null
+
+    val player: ExoPlayer = run {
+        val dataSourceFactory = DefaultDataSource.Factory(appContext)
+        val extractorsFactory = DefaultExtractorsFactory()
+            .withSafeAssMkvSupport(subtitleParserFactory, assHandler)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            .setSubtitleParserFactory(subtitleParserFactory)
+        val renderersFactory = AssRenderersFactory(assHandler, DefaultRenderersFactory(appContext))
+
+        ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setRenderersFactory(renderersFactory)
+            // 拔耳机自动暂停，避免外放尴尬
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .also { assHandler.init(it) }
+    }
 
     /** 弹幕引擎订阅的时钟 */
     val clock: Media3PlayerClock = Media3PlayerClock(player)
 
+    /** 当前是否启用 libass 原生 ASS 样式渲染。 */
+    val assNativeStyleEnabled: Boolean
+        get() = subtitleParserFactory.nativeAssEnabled
+
+    /**
+     * 创建绑定到当前 [AssHandler] 的 ASS 字幕叠加层视图（Canvas Overlay）。
+     *
+     * 调用方应将其放置在与视频画面严格等比对齐的容器内（位于 `SubtitleView` 同级或之上、`DanmakuView` 之下）。
+     */
+    fun createAssSubtitleView(context: Context): View = AssSubtitleView(context, assHandler).apply {
+        isClickable = false
+        isFocusable = false
+        // 同步画框实际宽高到 AssHandler.surfaceSize：防止 updateTrack() 早于 ExoPlayer 的
+        // onSurfaceSizeChanged 到达时把 frameSize 覆写成 0x0。
+        addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0) {
+                assHandler.onSurfaceSizeChanged(w, h)
+            }
+        }
+    }
+
+    /**
+     * 主动请求 ASS 叠加层按当前播放位置刷新一帧。
+     *
+     * 用于暂停态切换字幕轨或恢复叠加层可见后，避免等待下一视频帧才刷新。
+     */
+    fun refreshAssFrame() {
+        if (!assNativeStyleEnabled) return
+        val positionUs = player.currentPosition.coerceAtLeast(0L) * 1000L
+        assHandler.videoTimeCallback?.invoke(positionUs)
+    }
+
     /**
      * 加载媒体并起播。[uri] 可以是 `content://` 或 `file://`。
      *
-     * [title] / [subtitle] 只进 `MediaItem` 的 `MediaMetadata`：
-     * 播放页的 `MediaSession`（见 app 模块的 `PlaybackMediaSession`）会把它们报给系统，
-     * 控制中心 / 通知栏的媒体控件上显示的就是这两行 —— 不给的话系统只会显示一个空标题。
-     * 与播放本身无关，缺省即为 null。
+     * [title] / [subtitle] 写入 `MediaItem` 的 `MediaMetadata`，供系统控制中心 / 通知栏展示。
+     * [externalSubtitles] 通过 `SubtitleConfiguration` 挂载为额外字幕轨；
+     * [externalFonts] 在 `setMediaItem` 之后、`prepare` 之前注入 `AssHandler`，
+     * 避免被 `onMediaItemTransition` 清空，并在首个 ASS 轨创建时一并注册进 libass。
      */
     fun setMedia(
         uri: Uri,
@@ -60,20 +143,61 @@ class SolidPlayer(context: Context) {
         autoPlay: Boolean = true,
         title: String? = null,
         subtitle: String? = null,
+        externalSubtitles: List<ExternalSubtitleSource> = emptyList(),
+        externalFonts: List<ExternalFontSource> = emptyList(),
+        assNativeStyleEnabled: Boolean = true,
     ) {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title?.takeIf { it.isNotBlank() })
-            .setArtist(subtitle?.takeIf { it.isNotBlank() } ?: DEFAULT_ARTIST)
-            .build()
-        // 播放意图必须先于 prepare 落下：false 表示这次起播要等调用方在视频输出就绪后
-        // 再显式 play()，不能在 prepare 完成时越过首帧门控先出声。
+        subtitleParserFactory.nativeAssEnabled = assNativeStyleEnabled
+        lastLoadedRequest = LoadedMediaRequest(
+            uri = uri,
+            title = title,
+            subtitle = subtitle,
+            externalSubtitles = externalSubtitles,
+            externalFonts = externalFonts,
+        )
+
+        val mediaItem = buildMediaItem(
+            uri = uri,
+            title = title,
+            subtitle = subtitle,
+            externalSubtitles = externalSubtitles,
+        )
+
+        // 播放意图必须先于 prepare 落下：false 表示这次起播不自动出声。
         player.playWhenReady = autoPlay
-        player.setMediaItem(MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build())
+        player.setMediaItem(mediaItem)
+        for (font in externalFonts) {
+            assHandler.addFont(font.name, font.bytes)
+        }
         player.prepare()
         if (startPositionMs > 0L) {
             // prepare 之后再 seek，避免 seek 落在未准备好的时间轴上被丢弃
             player.seekTo(startPositionMs)
         }
+    }
+
+    /**
+     * 播放中途切换「ASS 特效原样渲染」开关时原地重载当前媒体。
+     *
+     * Media3 的 `SubtitleParser` 在轨道准备阶段创建，因此切换解析器模式需要重新 prepare；
+     * 这里保留当前播放位置与播放意图，切换过程无须离开播放页。
+     */
+    fun setAssNativeStyleEnabled(enabled: Boolean) {
+        if (subtitleParserFactory.nativeAssEnabled == enabled) return
+        subtitleParserFactory.nativeAssEnabled = enabled
+        val loaded = lastLoadedRequest ?: return
+        val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady
+        setMedia(
+            uri = loaded.uri,
+            startPositionMs = resumePositionMs,
+            autoPlay = shouldPlay,
+            title = loaded.title,
+            subtitle = loaded.subtitle,
+            externalSubtitles = loaded.externalSubtitles,
+            externalFonts = loaded.externalFonts,
+            assNativeStyleEnabled = enabled,
+        )
     }
 
     fun play() {
@@ -87,100 +211,137 @@ class SolidPlayer(context: Context) {
     /**
      * 跳转到指定位置（进度条拖动 / 快进快退）。
      *
-     * 这里**不需要额外通知弹幕层**：Media3 会把位置跳变转成
-     * `onPositionDiscontinuity`，[Media3PlayerClock] 已把它转发给弹幕引擎，
-     * 引擎据此重置时间轴游标并清空活跃弹幕（文档 §8.6）。
+     * 弹幕层通过 [Media3PlayerClock] 转发的 `onPositionDiscontinuity` 自动重置；
+     * ASS 叠加层额外在暂停态触发一次刷新，确保松手后字幕立刻对齐目标时间点。
      */
     fun seekTo(positionMs: Long) {
-        player.seekTo(positionMs.coerceAtLeast(0L))
+        val target = positionMs.coerceAtLeast(0L)
+        player.seekTo(target)
+        if (!player.isPlaying && assNativeStyleEnabled) {
+            assHandler.videoTimeCallback?.invoke(target * 1000L)
+        }
     }
 
     fun setSpeed(speed: Float) {
         player.playbackParameters = PlaybackParameters(speed)
     }
 
-    // ── 内嵌字幕轨道（视频容器自带）─────────────────────────────────
-    //
-    // 只用 Media3 的 TrackSelectionParameters 做轨道切换，**不加载旁挂字幕文件**：
-    // 需求是「选择添加字幕轨道」= 在视频自带的字幕轨之间切，或整体关闭字幕。
-    // 内嵌字幕由 ExoPlayer 的 text renderer 解析、PlayerView 的内置字幕层渲染，
-    // 样式仍由 applySubtitleStyle 统一控制，两者互不冲突。
+    // ── 字幕轨道（容器内嵌 + 同目录外挂）────────────────────────────
 
     /**
-     * 当前视频的**内嵌字幕轨道**列表（空列表 = 该视频没有字幕轨）。
+     * 当前视频的全部可用字幕轨道列表（空列表 = 无内嵌与外挂字幕）。
      *
-     * 一条视频通常只有一个字幕 TrackGroup，里面可能有多条不同语言的轨道。
-     * 这里把该 TrackGroup 的所有子项摊平成 [EmbeddedSubtitleTrack]，并标出哪条是当前选中的。
-     *
-     * 若容器里出现多个字幕 Group（少见），只取第一个 —— 跨 Group 的 override 会互相排斥，
-     * 摊平到一个下拉菜单里反而让语义含糊。
+     * MKV 容器中的每条内嵌字幕轨以及每份外挂字幕在 Media3 中通常是独立的 `TRACK_TYPE_TEXT`
+     * `Tracks.Group`，因此必须遍历全部字幕 Group 而不能只取第一个。
      */
-    fun embeddedSubtitleTracks(): List<EmbeddedSubtitleTrack> {
+    fun subtitleTracks(): List<SubtitleTrackOption> {
         val tracks: Tracks = player.currentTracks
-        val group: Tracks.Group = tracks.groups.firstOrNull { it.type == TRACK_TYPE_TEXT }
-            ?: return emptyList()
-        return (0 until group.length).map { i ->
-            val format = group.getTrackFormat(i)
-            val language = format.language?.takeIf { it.isNotBlank() }
-            EmbeddedSubtitleTrack(
-                indexInGroup = i,
-                language = language,
-                label = subtitleTrackLabel(format.label, language, i),
-                selected = group.isTrackSelected(i),
-            )
+        val result = ArrayList<SubtitleTrackOption>()
+        var ordinal = 0
+        tracks.groups.forEachIndexed { groupIndex, group ->
+            if (group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                val language = format.language?.takeIf { it.isNotBlank() }
+                val isExternal = format.id?.startsWith(EXTERNAL_SUBTITLE_ID_PREFIX) == true
+                result += SubtitleTrackOption(
+                    groupIndex = groupIndex,
+                    indexInGroup = i,
+                    language = language,
+                    label = subtitleTrackLabel(format.label, language, ordinal),
+                    isAss = SubtitleMimeTypes.isAssFormat(format.sampleMimeType, format.codecs),
+                    isExternal = isExternal,
+                    selected = group.isTrackSelected(i),
+                )
+                ordinal++
+            }
         }
+        return result
     }
 
-    /**
-     * 选中的字幕轨道是否来自「当前 override」而不是默认渲染器自动选的。
-     *
-     * 主要用于「关闭字幕」之后把该状态说清楚 —— 见 [disableSubtitles]。
-     */
+    /** 当前是否正在以 libass 原生特效模式渲染一条选中的 ASS / SSA 字幕轨。 */
+    fun isAssOverlayActive(): Boolean =
+        assNativeStyleEnabled && subtitleTracks().any { it.selected && it.isAss }
+
+    /** 是否存在任意可用字幕轨（含内嵌与外挂）。 */
     fun hasSubtitleGroup(): Boolean =
-        player.currentTracks.groups.any { it.type == TRACK_TYPE_TEXT }
+        player.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT }
 
     /**
-     * 选中某一条内嵌字幕轨道（[indexInGroup] 取自 [embeddedSubtitleTracks]）。
+     * 选中某一条字幕轨道（[track] 取自 [subtitleTracks]）。
      *
-     * 用 `TrackSelectionOverride` 显式钉住整条 Group 并指定轨道下标 —— 只设 language 覆盖
-     * 在「同语言有多条轨（如正片 + 评论音轨字幕）」时会分不清是哪条。
+     * 用 `TrackSelectionOverride` 显式钉住目标 `TrackGroup` 与轨道下标，
+     * 覆盖所有其它字幕 Group，保证多内嵌轨与外挂轨之间精准切换。
      */
-    fun selectSubtitleTrack(indexInGroup: Int) {
-        val group = player.currentTracks.groups.firstOrNull { it.type == TRACK_TYPE_TEXT } ?: return
+    fun selectSubtitleTrack(track: SubtitleTrackOption) {
+        val group = player.currentTracks.groups.getOrNull(track.groupIndex) ?: return
+        if (group.type != C.TRACK_TYPE_TEXT) return
+        if (track.indexInGroup !in 0 until group.length) return
         val mediaTrackGroup: TrackGroup = group.mediaTrackGroup
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(TRACK_TYPE_TEXT, false)
-            .setOverrideForType(TrackSelectionOverride(mediaTrackGroup, indexInGroup))
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(mediaTrackGroup, track.indexInGroup))
             .build()
+        refreshAssFrame()
     }
 
     /** 关闭字幕（保留视频内的字幕轨道，只是不渲染）。 */
     fun disableSubtitles() {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(TRACK_TYPE_TEXT, true)
-            .clearOverridesOfType(TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .build()
     }
 
     fun release() {
         clock.release()
+        assHandler.release()
         player.release()
     }
 
-    private companion object {
-        /** Media3 `C.TRACK_TYPE_TEXT` 的数值常量，避免为这一个常量引入 C 的整包依赖。 */
-        const val TRACK_TYPE_TEXT = 3
+    private fun buildMediaItem(
+        uri: Uri,
+        title: String?,
+        subtitle: String?,
+        externalSubtitles: List<ExternalSubtitleSource>,
+    ): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title?.takeIf { it.isNotBlank() })
+            .setArtist(subtitle?.takeIf { it.isNotBlank() } ?: DEFAULT_ARTIST)
+            .build()
 
+        val subtitleConfigs = externalSubtitles.mapIndexed { index, source ->
+            MediaItem.SubtitleConfiguration.Builder(source.uri)
+                .setId("$EXTERNAL_SUBTITLE_ID_PREFIX$index")
+                .setMimeType(source.mimeType)
+                .setLanguage(source.language?.takeIf { it.isNotBlank() })
+                .setLabel(source.label?.takeIf { it.isNotBlank() })
+                .build()
+        }
+
+        return MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .setSubtitleConfigurations(subtitleConfigs)
+            .build()
+    }
+
+    internal companion object {
         /** 元数据里没有副标题时的兜底（系统媒体控件的第二行）。 */
         const val DEFAULT_ARTIST = "SolidPlayer"
 
+        /** 外挂字幕的 Track ID 前缀，用于在 Track 列表里区分内嵌与外挂。 */
+        const val EXTERNAL_SUBTITLE_ID_PREFIX = "solidplayer_ext_sub:"
+
         /**
-         * 轨道标签：**优先用字幕轨原来的名字**（容器里的轨道标题 `Format.label` 原样照搬），
+         * ASS 渲染画布像素上限（2560 × 1440 ≈ 3.68M 像素）：
+         * 1080p / 2K 屏幕 1:1 满清晰度渲染，4K 屏按比例温和降采样以控内存与 CPU。
+         */
+        const val MAX_ASS_RENDER_PIXELS = 2560 * 1440
+
+        /**
+         * 轨道标签：**优先用字幕轨原来的名字**（容器里的轨道标题 `Format.label` 或外挂标签原样照搬），
          * 其次退回语言码，最后才是 `字幕 N`。
-         *
-         * 为什么不翻译语言名：不同片源给同名轨道的叫法五花八门（「简体」「简中」「CHS」「中文·正片」
-         * 「Signs & Songs」…），统一翻成「简体中文」反而会**抹掉轨道原本的区别**，
-         * 用户在多条同语言轨之间就分不清哪条是正片、哪条是特效/注释。原样展示最不容易选错。
          */
         fun subtitleTrackLabel(originalLabel: String?, language: String?, index: Int): String {
             val original = originalLabel?.trim().orEmpty()

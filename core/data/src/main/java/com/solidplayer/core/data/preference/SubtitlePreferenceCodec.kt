@@ -80,11 +80,12 @@ enum class SubtitleLanguage(
         val token = raw?.trim()?.lowercase() ?: return false
         if (token.isEmpty()) return false
         if (token in aliases) return true
-        // 去掉地区/描述后缀（-cn / _tw / (sdh) / .default 等）再比一次
+        // 去掉地区/描述后缀（-cn / _tw / (sdh) / .default / &jp 等）再比一次
         val head = token.substringBefore('-')
             .substringBefore('_')
             .substringBefore('(')
             .substringBefore('.')
+            .substringBefore('&')
             .trim()
         return head.isNotEmpty() && head in aliases
     }
@@ -124,6 +125,12 @@ object SubtitlePreferenceCodec {
      */
     const val DEFAULT_OUTLINE_ENABLED = true
 
+    /**
+     * 默认保留 ASS / SSA 字幕自带的特效、排版、配色与内嵌字体（由 libass 渲染）。
+     * 关闭后退回 Media3 纯文本模式，统一套用字号与描边偏好。
+     */
+    const val DEFAULT_ASS_NATIVE_STYLE_ENABLED = true
+
     /** 字号：越界钳到约定区间。 */
     fun normalizeTextSizeSp(sp: Int): Int = sp.coerceIn(MIN_TEXT_SIZE_SP, MAX_TEXT_SIZE_SP)
 
@@ -143,7 +150,12 @@ data class SubtitlePreferences(
     /** 是否画细描边；false = 纯填充（白字无任何边） */
     val outlineEnabled: Boolean = SubtitlePreferenceCodec.DEFAULT_OUTLINE_ENABLED,
     /**
-     * 默认字幕语言：打开视频时在**内嵌字幕轨道**里优先自动选中的语言。
+     * 是否使用 libass 原样渲染 ASS / SSA 字幕的样式、特效与内嵌字体。
+     * 关闭时 ASS 字幕降级走纯文本渲染，统一套用 [textSizeSp] 与 [outlineEnabled]。
+     */
+    val assNativeStyleEnabled: Boolean = SubtitlePreferenceCodec.DEFAULT_ASS_NATIVE_STYLE_ENABLED,
+    /**
+     * 默认字幕语言：打开视频时在**字幕轨道**（含内嵌与同目录外挂）里优先自动选中的语言。
      *
      * 默认简体中文（产品要求）。匹配不到时播放页会退化为「视频自带的第一条字幕」，
      * 具体选择逻辑见 `SolidPlayer.applyDefaultSubtitleLanguage`。

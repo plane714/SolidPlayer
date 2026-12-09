@@ -97,6 +97,13 @@ class SubtitlePreferenceStoreTest {
         val prefs = read()
         assertEquals(SubtitlePreferenceCodec.DEFAULT_TEXT_SIZE_SP, prefs.textSizeSp)
         assertTrue(prefs.outlineEnabled)
+        assertTrue(prefs.assNativeStyleEnabled)
+    }
+
+    @Test
+    fun `setAssNativeStyleEnabled 可以关闭 ASS 原生样式`() {
+        runBlocking { store.setAssNativeStyleEnabled(false) }
+        assertFalse(read().assNativeStyleEnabled)
     }
 
     @Test

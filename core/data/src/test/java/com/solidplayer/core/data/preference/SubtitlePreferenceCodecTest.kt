@@ -64,4 +64,19 @@ class SubtitlePreferenceCodecTest {
     fun `描边开关可以关掉`() {
         assertFalse(SubtitlePreferences(outlineEnabled = false).outlineEnabled)
     }
+
+    @Test
+    fun `默认开启 ASS 原生特效样式且可关闭`() {
+        assertTrue(SubtitlePreferenceCodec.DEFAULT_ASS_NATIVE_STYLE_ENABLED)
+        assertTrue(SubtitlePreferences().assNativeStyleEnabled)
+        assertFalse(SubtitlePreferences(assNativeStyleEnabled = false).assNativeStyleEnabled)
+    }
+
+    @Test
+    fun `简体中文语言别名能匹配常见番剧外挂标记`() {
+        assertTrue(SubtitleLanguage.SIMPLIFIED_CHINESE.matches("chs"))
+        assertTrue(SubtitleLanguage.SIMPLIFIED_CHINESE.matches("sc.forced"))
+        assertTrue(SubtitleLanguage.SIMPLIFIED_CHINESE.matches("chs&jp"))
+        assertTrue(SubtitleLanguage.TRADITIONAL_CHINESE.matches("cht&jp"))
+    }
 }

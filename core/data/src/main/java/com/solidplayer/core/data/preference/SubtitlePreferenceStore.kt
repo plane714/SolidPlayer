@@ -29,6 +29,8 @@ class SubtitlePreferenceStore @Inject constructor(
                 textSizeSp = prefs[KEY_TEXT_SIZE_SP] ?: SubtitlePreferenceCodec.DEFAULT_TEXT_SIZE_SP,
                 outlineEnabled = prefs[KEY_OUTLINE_ENABLED]
                     ?: SubtitlePreferenceCodec.DEFAULT_OUTLINE_ENABLED,
+                assNativeStyleEnabled = prefs[KEY_ASS_NATIVE_STYLE_ENABLED]
+                    ?: SubtitlePreferenceCodec.DEFAULT_ASS_NATIVE_STYLE_ENABLED,
                 defaultLanguage = SubtitleLanguage.fromTag(prefs[KEY_DEFAULT_LANGUAGE]),
             )
         }
@@ -51,6 +53,11 @@ class SubtitlePreferenceStore @Inject constructor(
         }
     }
 
+    /** 只改「ASS 特效原样渲染」开关（设置页与播放页字幕面板共用）。 */
+    suspend fun setAssNativeStyleEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_ASS_NATIVE_STYLE_ENABLED] = enabled }
+    }
+
     /** 只改默认字幕语言（设置页「字幕」一级菜单用）。 */
     suspend fun setDefaultLanguage(language: SubtitleLanguage) {
         dataStore.edit { prefs -> prefs[KEY_DEFAULT_LANGUAGE] = language.tag }
@@ -61,6 +68,7 @@ class SubtitlePreferenceStore @Inject constructor(
         dataStore.edit { prefs ->
             prefs.remove(KEY_TEXT_SIZE_SP)
             prefs.remove(KEY_OUTLINE_ENABLED)
+            prefs.remove(KEY_ASS_NATIVE_STYLE_ENABLED)
             prefs.remove(KEY_DEFAULT_LANGUAGE)
         }
     }
@@ -69,6 +77,7 @@ class SubtitlePreferenceStore @Inject constructor(
         /** 老版本没有这几个 key → 读出来就是默认值，无需 Migration。 */
         val KEY_TEXT_SIZE_SP = intPreferencesKey("subtitle_text_size_sp")
         val KEY_OUTLINE_ENABLED = booleanPreferencesKey("subtitle_outline_enabled")
+        val KEY_ASS_NATIVE_STYLE_ENABLED = booleanPreferencesKey("subtitle_ass_native_style_enabled")
 
         /** 默认字幕语言的 tag（见 [SubtitleLanguage.tag]）。新增 key + 读侧回落默认，无需迁移。 */
         val KEY_DEFAULT_LANGUAGE = stringPreferencesKey("subtitle_default_language")

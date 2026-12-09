@@ -23,3 +23,11 @@
 
 # Room
 -keep class * extends androidx.room.RoomDatabase
+
+# libass / ass-media
+# AssMatroskaExtractor 通过反射读取 MatroskaExtractor 的这两个字段以截获 MKV 内嵌 ASS 字幕流
+-keepclassmembers class androidx.media3.extractor.mkv.MatroskaExtractor {
+    androidx.media3.extractor.ExtractorOutput extractorOutput;
+    androidx.media3.common.util.ParsableByteArray subtitleSample;
+}
+-keep class io.github.peerless2012.ass.** { *; }
