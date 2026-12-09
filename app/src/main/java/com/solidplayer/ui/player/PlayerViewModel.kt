@@ -1,5 +1,6 @@
 package com.solidplayer.ui.player
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -7,27 +8,36 @@ import com.solidplayer.R
 import com.solidplayer.core.danmaku.model.DanmakuConfig
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
-import com.solidplayer.core.data.db.MatchType
 import com.solidplayer.core.data.db.MediaFileEntity
 import com.solidplayer.core.data.network.ApiResult
+import com.solidplayer.core.data.network.dto.MatchResultV2
+import com.solidplayer.core.data.preference.AutoIdentifyMode
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferenceStore
 import com.solidplayer.core.data.preference.DanmakuPreferences
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferenceStore
 import com.solidplayer.core.data.preference.SubtitlePreferences
+import com.solidplayer.core.data.repository.AutoIdentifyResult
 import com.solidplayer.core.data.repository.DanmakuRepository
 import com.solidplayer.core.data.repository.MatchRepository
 import com.solidplayer.core.data.repository.MediaRepository
+import com.solidplayer.core.data.scanner.SidecarSubtitleFinder
+import com.solidplayer.core.player.ExternalFontSource
+import com.solidplayer.core.player.ExternalSubtitleSource
+import com.solidplayer.core.player.SubtitleMimeTypes
 import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 
 /** 连播列表里的一项。 */
@@ -43,11 +53,22 @@ data class PlayerUiState(
     val ready: Boolean = false,
     val fileName: String = "",
     val uri: String? = null,
+    /** 与视频同目录发现的外挂字幕列表（.ass / .ssa / .srt / .vtt） */
+    val externalSubtitles: List<ExternalSubtitleSource> = emptyList(),
+    /** 与视频同目录或 Fonts/ 子目录发现的外置字体列表（供 libass 渲染 ASS） */
+    val externalFonts: List<ExternalFontSource> = emptyList(),
     val episodeId: Long? = null,
+    /** 已绑定作品与剧集名（用于设置面板展示弹幕来源，纯本地查表） */
+    val matchedAnimeTitle: String? = null,
+    val matchedEpisodeTitle: String? = null,
+    /** 多候选内存缓存（允许在播放页设置面板内免联网直接点选绑定） */
+    val cachedCandidates: List<MatchResultV2> = emptyList(),
+    /** 是否正在执行弹幕库识别（用于面板内按钮防重与加载反馈） */
+    val identifying: Boolean = false,
     val startPositionMs: Long = 0L,
     /** 弹幕样式偏好（全局，来自 DataStore）。开关也在这里面 —— P2 起是持久的。 */
     val danmakuPrefs: DanmakuPreferences = DanmakuPreferences(),
-    /** 字幕样式偏好（全局，来自 DataStore）。作用于 PlayerView 内置的字幕层。 */
+    /** 字幕样式偏好（全局，来自 DataStore）。作用于播放页独立的 SubtitleView 字幕层。 */
     val subtitlePrefs: SubtitlePreferences = SubtitlePreferences(),
     val offsetMs: Long = 0L,
     /** 服务端返回的弹幕条数 */
@@ -56,25 +77,8 @@ data class PlayerUiState(
     val blockedCount: Int = 0,
     val danmakuStatus: UiText = UiText.res(R.string.player_status_preparing),
     val timeline: DanmakuTimeline? = null,
-    /** 弹幕加载失败（可重试）—— 顶部提示条据此显示「重试」按钮 */
-    val retryable: Boolean = false,
     /** 当前倍速。不持久化：它是「这一次观看」的参数，不是偏好 */
     val speed: Float = 1f,
-    /**
-     * 「点开即识别」正在进行 —— 只在文件还没有 `episodeId` 时可能为 true。
-     *
-     * 与 [retryable] 分开：识别中不该出现「重试」按钮（请求还在飞），
-     * 而识别失败后必须给（否则用户只能退回媒体库）。
-     */
-    val matching: Boolean = false,
-    /**
-     * 识别**有结果、但定不下来**是哪一集（服务端返回了多个候选）。
-     *
-     * 与 [retryable] 分开：这里再重试一遍还是那几条候选，候选之间没有先后可言，
-     * 所以既不该提示、也不该给按钮 —— 顶部提示条遇到它直接不显示（见 `PlayerScreen.OverlayBanner`），
-     * 按「无弹幕」静默降级。用户要匹配得自己回媒体库手动选（文档 §23）。
-     */
-    val ambiguous: Boolean = false,
     /** 同番剧连播列表（按集数排序，含当前文件）；未识别出番剧时为 null */
     val playlist: List<PlaylistEntry>? = null,
     /** 当前文件在连播列表里的下标；-1 表示不在列表里（未识别） */
@@ -129,6 +133,12 @@ class PlayerViewModel @Inject constructor(
     /** 可变的：支持「下一集」原地换源，不重建页面（见 [switchEpisode]）。 */
     private var mediaFileId: Long = savedStateHandle.get<Long>(Routes.PLAYER_ARG_ID) ?: 0L
 
+    /** 当前已加载到的媒体实体，供关闭弹幕后中途开启时按需懒加载。 */
+    private var currentEntity: MediaFileEntity? = null
+
+    /** 记录哪个 mediaFileId 已启动过弹幕识别/拉取，防止偏好流重复触发。 */
+    private var danmakuWorkStartedForId: Long? = null
+
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
@@ -136,6 +146,15 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             preferenceStore.preferences.collect { prefs ->
                 _state.update { it.copy(danmakuPrefs = prefs) }
+                // 懒加载：若打开视频时弹幕关闭而跳过请求，用户中途开启弹幕时再按需识别与拉取
+                val entity = currentEntity
+                if (prefs.enabled &&
+                    entity != null &&
+                    entity.id == mediaFileId &&
+                    danmakuWorkStartedForId != mediaFileId
+                ) {
+                    launchDanmakuPipeline(entity, prefs)
+                }
             }
         }
         viewModelScope.launch {
@@ -159,28 +178,47 @@ class PlayerViewModel @Inject constructor(
                 return@launch
             }
 
+            if (target != mediaFileId) return@launch
+            currentEntity = entity
+            danmakuWorkStartedForId = null
+
+            val prefs = preferenceStore.preferences.first()
             val offset = danmakuRepository.danmakuOffset(target)
             val startPosition = danmakuRepository.playPosition(target)
+            val (externalSubtitles, externalFonts) = loadSidecarAssets(entity)
             val playlist = loadPlaylist(entity)
+            val (animeTitle, episodeTitle) = matchRepository.findCatalogLabel(entity.animeId, entity.episodeId)
+            val cachedCandidates = if (entity.episodeId == null) {
+                matchRepository.cachedCandidates(target).orEmpty()
+            } else {
+                emptyList()
+            }
 
-            _state.update {
+            val initialStatus = when {
+                !prefs.enabled -> UiText.res(R.string.player_status_danmaku_disabled)
+                entity.episodeId != null -> UiText.res(R.string.player_status_loading)
+                prefs.autoIdentifyMode == AutoIdentifyMode.MANUAL_ONLY ->
+                    UiText.res(R.string.player_status_manual_only)
+                else -> UiText.res(R.string.player_status_identifying)
+            }
+
+            updateIfCurrent(target) {
                 it.copy(
                     ready = true,
                     fileName = entity.displayName,
                     uri = entity.uri,
+                    externalSubtitles = externalSubtitles,
+                    externalFonts = externalFonts,
                     episodeId = entity.episodeId,
+                    matchedAnimeTitle = animeTitle,
+                    matchedEpisodeTitle = episodeTitle,
+                    cachedCandidates = cachedCandidates,
+                    identifying = false,
                     startPositionMs = startPosition,
                     offsetMs = offset,
                     playlist = playlist,
                     currentIndex = playlist?.indexOfFirst { entry -> entry.mediaFileId == target } ?: -1,
-                    retryable = false,
-                    matching = entity.episodeId == null,
-                    ambiguous = false,
-                    danmakuStatus = if (entity.episodeId == null) {
-                        UiText.res(R.string.player_status_identifying)
-                    } else {
-                        UiText.res(R.string.player_status_loading)
-                    },
+                    danmakuStatus = initialStatus,
                 )
             }
 
@@ -191,116 +229,210 @@ class PlayerViewModel @Inject constructor(
             // 而切过去的那一集同样已经被用户打开了。
             mediaRepository.markViewed(entity.id)
 
-            val episodeId = entity.episodeId
-            if (episodeId != null) {
-                loadTimeline(episodeId)
-            } else {
-                identifyAndLoad(entity)
-            }
+            // 闸门 1：用户关闭了弹幕时零请求、零哈希计算；中途打开开关再按需加载
+            if (!prefs.enabled) return@launch
+
+            startDanmakuPipeline(entity, prefs)
         }
     }
 
-    // ── 点开即识别 ───────────────────────────────────────────────
+    private fun launchDanmakuPipeline(
+        entity: MediaFileEntity,
+        prefs: DanmakuPreferences,
+        forceIdentify: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            startDanmakuPipeline(entity, prefs, forceIdentify)
+        }
+    }
+
+    private suspend fun startDanmakuPipeline(
+        entity: MediaFileEntity,
+        prefs: DanmakuPreferences,
+        forceIdentify: Boolean = false,
+    ) {
+        val target = entity.id
+        if (target != mediaFileId) return
+        danmakuWorkStartedForId = target
+
+        val episodeId = entity.episodeId
+        if (episodeId != null) {
+            updateIfCurrent(target) { it.copy(danmakuStatus = UiText.res(R.string.player_status_loading)) }
+            loadTimeline(episodeId)
+            return
+        }
+
+        if (!forceIdentify && prefs.autoIdentifyMode == AutoIdentifyMode.MANUAL_ONLY) {
+            updateIfCurrent(target) { it.copy(danmakuStatus = UiText.res(R.string.player_status_manual_only)) }
+            return
+        }
+
+        updateIfCurrent(target) { it.copy(danmakuStatus = UiText.res(R.string.player_status_identifying)) }
+        identifyAndLoad(
+            entity = entity,
+            skipNonAnime = prefs.skipNonAnimeAutoIdentify,
+            force = forceIdentify,
+        )
+    }
+
+    // ── 点开即识别（带六道节流闸门）──────────────────────────────
 
     /**
-     * 文件还没识别过时，为**这一个**文件发一次 `match` 请求，成功就接着拉弹幕。
-     *
-     * ### 为什么识别放在这里，而不是扫描时批量做
-     * 扫描是纯本地动作，一次全机扫描可能有几百个文件；批量识别会把它们全部打给
-     * 弹弹play（官方明确会对调用量大的来源限流拦截，文档 §10）。
-     * 而用户实际会看的只是其中几个 —— 「点开才识别」把请求量收敛到真实使用量，
-     * 代价只是打开未识别文件的**第一次**多等一次往返。
-     *
-     * 与媒体库的关系：这里只处理**能自动确定**的情况（唯一候选）。
-     * 多候选 / 无结果一律**不猜** —— 猜错的代价是弹幕全错位，比没有弹幕糟得多。
-     * 但两者的**打扰程度**不同，见下面 `pick == null` 分支里的说明。
-     *
-     * 凭据缺失时**一个请求都不发**，直接按无弹幕降级（约束：缺凭据不阻塞播放）。
+     * 供播放页显式触发一次手动重识（绕过负缓存与非影视预检，仍受限流保护）。
      */
-    private suspend fun identifyAndLoad(entity: MediaFileEntity) {
+    fun manualRetryIdentify() {
+        if (_state.value.identifying) return
+        val entity = currentEntity ?: return
+        if (entity.id != mediaFileId) return
+        val prefs = _state.value.danmakuPrefs
+        launchDanmakuPipeline(entity, prefs, forceIdentify = true)
+    }
+
+    /**
+     * 在播放页侧边面板直接选定内存缓存的多候选之一：
+     * **0 次额外 match API 调用**，写 manual 绑定后立即拉取弹幕并更新连播列表。
+     */
+    fun selectCachedCandidate(candidate: MatchResultV2) {
+        val target = mediaFileId
+        if (candidate.episodeId <= 0L) return
+        viewModelScope.launch {
+            val ok = matchRepository.bindManually(target, candidate)
+            if (!ok) return@launch
+            val updated = mediaRepository.findById(target)
+            if (updated != null && target == mediaFileId) {
+                currentEntity = updated
+            }
+            val playlist = updated?.let { loadPlaylist(it) }
+            val boundLabel = listOfNotNull(
+                candidate.animeTitle?.takeIf { it.isNotBlank() },
+                candidate.episodeTitle?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            updateIfCurrent(target) {
+                it.copy(
+                    episodeId = candidate.episodeId,
+                    matchedAnimeTitle = candidate.animeTitle,
+                    matchedEpisodeTitle = candidate.episodeTitle,
+                    cachedCandidates = emptyList(),
+                    playlist = playlist ?: it.playlist,
+                    currentIndex = playlist?.indexOfFirst { entry -> entry.mediaFileId == target }
+                        ?: it.currentIndex,
+                    danmakuStatus = UiText.res(R.string.player_status_loading),
+                    message = if (boundLabel.isNotBlank()) {
+                        UiText.res(R.string.player_panel_source_bound, boundLabel)
+                    } else {
+                        null
+                    },
+                )
+            }
+            loadTimeline(candidate.episodeId)
+        }
+    }
+
+    private suspend fun identifyAndLoad(
+        entity: MediaFileEntity,
+        skipNonAnime: Boolean,
+        force: Boolean,
+    ) {
         val target = entity.id
 
         if (!credentialRepository.isConfigured.first()) {
             updateIfCurrent(target) {
                 it.copy(
-                    matching = false,
-                    retryable = true,
+                    identifying = false,
                     danmakuStatus = UiText.res(R.string.player_status_credential_missing),
                 )
             }
             return
         }
 
-        // `matchByHashAndName` 里「算前 16MB 哈希」是有 (uri,size,lastModified) 缓存的，
-        // 所以同一个文件第二次点开不会再读一遍 16MB（文档 §5）。
-        val outcome = when (val result = matchRepository.matchByHashAndName(mediaRepository.toEntry(entity))) {
-            is ApiResult.Failure -> {
-                val text = describe(result)
-                updateIfCurrent(target) { it.copy(matching = false, retryable = true, danmakuStatus = text, message = text) }
-                return
-            }
+        updateIfCurrent(target) { it.copy(identifying = true) }
 
-            is ApiResult.Success -> result.data
-        }
-
-        val pick = outcome.autoBind
-        if (pick == null) {
-            // 「定不下来」还要再分两种，它们对用户的意义完全不同：
-            //
-            //   0 候选 —— 可能是文件名太不规范，也可能只是一次网络抖动。
-            //             仍然值得说一句、并保留「重试」（提示条 + 按钮）。
-            //
-            //   多候选 —— 服务端明确一次给了好几条，再点一次「重试」还是这几条。
-            //             提示与按钮都只会变成噪音，而且用户此刻正要开始看片，
-            //             所以**静默按无弹幕降级**：不提示、不给重试、顶栏也只写「无弹幕」。
-            //             要匹配得自己回媒体库手动选（文档 §23）。
-            if (outcome.candidates.isEmpty()) {
+        when (
+            val result = matchRepository.autoIdentifyForPlayback(
+                entity = entity,
+                skipNonAnime = skipNonAnime,
+                force = force,
+            )
+        ) {
+            is AutoIdentifyResult.Matched -> {
+                val updated = mediaRepository.findById(target)
+                if (updated != null && target == mediaFileId) {
+                    currentEntity = updated
+                }
+                val playlist = updated?.let { loadPlaylist(it) }
+                val (animeTitle, episodeTitle) = matchRepository.findCatalogLabel(
+                    updated?.animeId,
+                    result.episodeId,
+                )
                 updateIfCurrent(target) {
                     it.copy(
-                        matching = false,
-                        retryable = true,
-                        ambiguous = false,
-                        danmakuStatus = UiText.res(R.string.player_status_no_match),
+                        identifying = false,
+                        episodeId = result.episodeId,
+                        matchedAnimeTitle = animeTitle,
+                        matchedEpisodeTitle = episodeTitle,
+                        cachedCandidates = emptyList(),
+                        playlist = playlist ?: it.playlist,
+                        currentIndex = playlist?.indexOfFirst { entry -> entry.mediaFileId == target }
+                            ?: it.currentIndex,
+                        danmakuStatus = UiText.res(R.string.player_status_loading),
                     )
                 }
-            } else {
-                updateIfCurrent(target) {
-                    it.copy(
-                        matching = false,
-                        retryable = false,
-                        ambiguous = true,
-                        danmakuStatus = UiText.res(R.string.player_status_none),
-                    )
-                }
+                loadTimeline(result.episodeId)
             }
-            return
-        }
 
-        val episodeId = pick.episodeId
-        if (episodeId <= 0L) {
-            updateIfCurrent(target) {
+            is AutoIdentifyResult.NotFound -> updateIfCurrent(target) {
                 it.copy(
-                    matching = false,
-                    retryable = true,
-                    ambiguous = false,
+                    identifying = false,
+                    cachedCandidates = emptyList(),
+                    danmakuStatus = UiText.res(R.string.player_status_no_match),
+                )
+            }
+
+            is AutoIdentifyResult.Ambiguous -> updateIfCurrent(target) {
+                it.copy(
+                    identifying = false,
+                    cachedCandidates = result.candidates,
+                    danmakuStatus = UiText.res(R.string.player_status_ambiguous),
+                )
+            }
+
+            is AutoIdentifyResult.SkippedNonAnime -> updateIfCurrent(target) {
+                it.copy(
+                    identifying = false,
+                    danmakuStatus = UiText.res(R.string.player_status_skipped_non_anime),
+                )
+            }
+
+            AutoIdentifyResult.Ignored -> updateIfCurrent(target) {
+                it.copy(
+                    identifying = false,
+                    danmakuStatus = UiText.res(R.string.player_status_ignored),
+                )
+            }
+
+            AutoIdentifyResult.InvalidMatch -> updateIfCurrent(target) {
+                it.copy(
+                    identifying = false,
                     danmakuStatus = UiText.res(R.string.player_status_match_invalid),
                 )
             }
-            return
-        }
 
-        // 自动绑定（非 manual）——用户后续在媒体库里手动改过就再也不会被覆盖（文档 §7.2）。
-        matchRepository.persistMatch(mediaFileId = target, result = pick, matchType = MatchType.HASH)
-        updateIfCurrent(target) {
-            it.copy(
-                episodeId = episodeId,
-                matching = false,
-                ambiguous = false,
-                retryable = false,
-                danmakuStatus = UiText.res(R.string.player_status_loading),
-            )
+            is AutoIdentifyResult.Failed -> {
+                val failure = result.failure
+                val statusText = if (failure.isRateLimited) {
+                    UiText.res(R.string.player_status_rate_limited)
+                } else {
+                    describe(failure)
+                }
+                updateIfCurrent(target) {
+                    it.copy(
+                        identifying = false,
+                        danmakuStatus = statusText,
+                        message = describe(failure),
+                    )
+                }
+            }
         }
-        loadTimeline(episodeId)
     }
 
 
@@ -338,6 +470,8 @@ class PlayerViewModel @Inject constructor(
     fun switchEpisode(mediaFileId: Long) {
         if (mediaFileId == this.mediaFileId) return
         this.mediaFileId = mediaFileId
+        this.currentEntity = null
+        this.danmakuWorkStartedForId = null
 
         // 先把状态清成「准备中」，让 UI 立刻退出上一集的弹幕与进度；
         // uri 置空会让播放侧的 LaunchedEffect 等新 uri 到位后再起播
@@ -345,14 +479,17 @@ class PlayerViewModel @Inject constructor(
             it.copy(
                 ready = false,
                 uri = null,
+                externalSubtitles = emptyList(),
+                externalFonts = emptyList(),
                 episodeId = null,
+                matchedAnimeTitle = null,
+                matchedEpisodeTitle = null,
+                cachedCandidates = emptyList(),
+                identifying = false,
                 startPositionMs = 0L,
                 timeline = null,
                 danmakuCount = 0,
                 blockedCount = 0,
-                retryable = false,
-                matching = false,
-                ambiguous = false,
                 danmakuStatus = UiText.res(R.string.player_status_preparing),
                 message = null,
             )
@@ -367,42 +504,24 @@ class PlayerViewModel @Inject constructor(
     // ── 弹幕加载 ─────────────────────────────────────────────────
 
     fun reloadDanmaku() {
-        _state.value.episodeId?.let { loadTimeline(it, forceRefresh = true) }
-    }
-
-    /**
-     * 重试。
-     *
-     * 两条路径分开处理，因为它们失败的原因根本不同：
-     * - **有 `episodeId`**：失败的是「拉弹幕」（网络抖动）。走缓存优先的正常路径，
-     *   不强制刷新 —— 上一次失败时本地缓存往往已经写好了，直接读缓存比再打一次服务端
-     *   更划算，也顺带少消耗一次配额（文档 §10）。
-     * - **没有 `episodeId`**：失败的是「识别」本身。重试 = 再发一次 `match`。
-     */
-    fun retryDanmaku() {
-        val episodeId = _state.value.episodeId
-        if (episodeId != null) {
-            loadTimeline(episodeId)
+        val episodeId = _state.value.episodeId ?: return
+        val cooldown = danmakuRepository.remainingReloadCooldownSeconds(episodeId)
+        if (cooldown > 0L) {
+            _state.update {
+                it.copy(message = UiText.res(R.string.player_error_reload_cooldown, cooldown))
+            }
             return
         }
-
-        val target = mediaFileId
-        _state.update {
-            it.copy(
-                matching = true,
-                retryable = false,
-                ambiguous = false,
-                danmakuStatus = UiText.res(R.string.player_status_identifying),
-            )
-        }
-        viewModelScope.launch {
-            val entity = mediaRepository.findById(target) ?: return@launch
-            identifyAndLoad(entity)
-        }
+        loadTimeline(episodeId, forceRefresh = true)
     }
 
     private fun loadTimeline(episodeId: Long, forceRefresh: Boolean = false) {
         val target = mediaFileId
+        if (forceRefresh) {
+            updateIfCurrent(target) {
+                it.copy(danmakuStatus = UiText.res(R.string.player_status_reloading))
+            }
+        }
         viewModelScope.launch {
             when (val result = danmakuRepository.loadTimeline(episodeId, forceRefresh)) {
                 is ApiResult.Success -> {
@@ -412,8 +531,12 @@ class PlayerViewModel @Inject constructor(
                             timeline = data.timeline,
                             danmakuCount = data.count,
                             blockedCount = data.blocked,
-                            danmakuStatus = describeLoad(data.count, data.blocked, data.fromCache),
-                            retryable = false,
+                            danmakuStatus = describeLoad(
+                                count = data.count,
+                                blocked = data.blocked,
+                                fromCache = data.fromCache,
+                                staleFallback = data.staleFallback,
+                            ),
                         )
                     }
                 }
@@ -423,8 +546,11 @@ class PlayerViewModel @Inject constructor(
                         timeline = DanmakuTimeline.EMPTY,
                         danmakuCount = 0,
                         blockedCount = 0,
-                        danmakuStatus = UiText.res(R.string.player_status_load_failed),
-                        retryable = true,
+                        danmakuStatus = if (result.isRateLimited) {
+                            UiText.res(R.string.player_status_rate_limited)
+                        } else {
+                            UiText.res(R.string.player_status_load_failed)
+                        },
                         message = describe(result),
                     )
                 }
@@ -443,8 +569,16 @@ class PlayerViewModel @Inject constructor(
         _state.update(transform)
     }
 
-    private fun describeLoad(count: Int, blocked: Int, fromCache: Boolean): UiText = when {
+    private fun describeLoad(
+        count: Int,
+        blocked: Int,
+        fromCache: Boolean,
+        staleFallback: Boolean,
+    ): UiText = when {
         count == 0 -> UiText.res(R.string.player_status_episode_empty)
+        staleFallback && blocked > 0 ->
+            UiText.res(R.string.player_status_danmaku_count_blocked_stale, count, blocked)
+        staleFallback -> UiText.res(R.string.player_status_danmaku_count_stale, count)
         blocked > 0 && fromCache ->
             UiText.res(R.string.player_status_danmaku_count_blocked_cache, count, blocked)
         blocked > 0 -> UiText.res(R.string.player_status_danmaku_count_blocked, count, blocked)
@@ -566,7 +700,7 @@ class PlayerViewModel @Inject constructor(
     // ── 字幕样式 ─────────────────────────────────────────────────
     //
     // 与弹幕样式同一条约定：**内存先行、松手落库**（见上面的长注释）。
-    // 字幕由 PlayerView 内置的字幕层渲染，改完立刻反映到当前画面。
+    // 字幕由播放页独立的 SubtitleView 渲染，改完立刻反映到当前画面。
 
     fun setSubtitleTextSizeSp(sp: Int) {
         val value = SubtitlePreferenceCodec.normalizeTextSizeSp(sp)
@@ -575,6 +709,13 @@ class PlayerViewModel @Inject constructor(
 
     fun setSubtitleOutlineEnabled(enabled: Boolean) {
         _state.update { it.copy(subtitlePrefs = it.subtitlePrefs.copy(outlineEnabled = enabled)) }
+    }
+
+    fun setSubtitleAssNativeStyleEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(subtitlePrefs = it.subtitlePrefs.copy(assNativeStyleEnabled = enabled))
+        }
+        viewModelScope.launch { subtitleStore.setAssNativeStyleEnabled(enabled) }
     }
 
     /** 把当前字幕样式整体写回 DataStore（滑杆松手 / 切换开关 / 面板关闭时调用）。 */
@@ -639,7 +780,49 @@ class PlayerViewModel @Inject constructor(
     private fun describe(failure: ApiResult.Failure): UiText = when {
         failure.isCredentialMissing -> UiText.res(R.string.player_status_credential_missing)
         failure.isAuthFailure -> UiText.res(R.string.player_error_auth_failed)
+        failure.isRateLimited -> UiText.res(
+            R.string.player_error_rate_limited,
+            failure.retryAfterSeconds ?: 60L,
+        )
         else -> UiText.res(R.string.player_error_load_failed, failure.message)
+    }
+
+    private suspend fun loadSidecarAssets(
+        entity: MediaFileEntity,
+    ): Pair<List<ExternalSubtitleSource>, List<ExternalFontSource>> = withContext(Dispatchers.IO) {
+        val localPath = resolveLocalVideoPath(entity) ?: return@withContext emptyList<ExternalSubtitleSource>() to emptyList()
+        val subtitles = SidecarSubtitleFinder.findSubtitles(localPath).mapNotNull { item ->
+            val mimeType = SubtitleMimeTypes.fromExtension(item.extension) ?: return@mapNotNull null
+            ExternalSubtitleSource(
+                uri = Uri.fromFile(File(item.path)),
+                mimeType = mimeType,
+                language = item.languageHint,
+                label = item.label,
+            )
+        }
+        val fonts = ArrayList<ExternalFontSource>()
+        var totalFontBytes = 0L
+        for (font in SidecarSubtitleFinder.findFonts(localPath)) {
+            val file = File(font.path)
+            val size = runCatching { file.length() }.getOrDefault(0L)
+            if (size <= 0L || totalFontBytes + size > MAX_TOTAL_FONT_BYTES) continue
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+            totalFontBytes += bytes.size
+            fonts += ExternalFontSource(name = font.fileName, bytes = bytes)
+        }
+        subtitles to fonts
+    }
+
+    private fun resolveLocalVideoPath(entity: MediaFileEntity): String? {
+        val folder = entity.folderPath?.takeIf { it.isNotBlank() }
+        if (folder != null && entity.displayName.isNotBlank()) {
+            return File(folder, entity.displayName).absolutePath
+        }
+        val parsed = runCatching { Uri.parse(entity.uri) }.getOrNull()
+        if (parsed != null && parsed.scheme.equals("file", ignoreCase = true)) {
+            return parsed.path?.takeIf { it.isNotBlank() }
+        }
+        return null
     }
 
     private companion object {
@@ -648,5 +831,8 @@ class PlayerViewModel @Inject constructor(
 
         /** 距片尾这么近就认为「已播完」。留一点余量，避免拖动到 99.9% 被误判成未看完。 */
         const val FINISH_TOLERANCE_MS = 3_000L
+
+        /** 单集外置字体总内存预算（64 MB），防止异常目录撑爆进程堆内存。 */
+        const val MAX_TOTAL_FONT_BYTES = 64L * 1024L * 1024L
     }
 }

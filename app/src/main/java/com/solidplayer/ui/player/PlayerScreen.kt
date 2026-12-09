@@ -8,15 +8,15 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.TypedValue
-import android.view.SurfaceView
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -62,8 +62,10 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +74,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -94,18 +97,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.doOnPreDraw
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -117,23 +123,30 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
-import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
-import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import androidx.media3.ui.compose.modifiers.resizeWithContentScale
+import androidx.media3.ui.compose.state.PresentationState
+import androidx.media3.ui.compose.state.rememberPresentationState
 import com.solidplayer.R
 import com.solidplayer.core.danmaku.DanmakuEngine
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.danmaku.render.DanmakuView
+import com.solidplayer.core.data.network.dto.MatchResultV2
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferences
 import com.solidplayer.core.data.preference.SubtitleLanguage
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferences
-import com.solidplayer.core.player.EmbeddedSubtitleTrack
 import com.solidplayer.core.player.SolidPlayer
+import com.solidplayer.core.player.SubtitleTrackOption
 import com.solidplayer.ui.common.UiText
+import com.solidplayer.ui.theme.ExpressiveTheme
 import com.solidplayer.ui.theme.LocalOverlayColorScheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -149,55 +162,45 @@ private const val LONG_PRESS_SPEED = 3f
 /** 播放中控制层的自动隐藏延时。 */
 private const val CONTROLS_AUTO_HIDE_MS = 3_500L
 
-/** 与 Media3 `AspectRatioFrameLayout` 相同的显示比例容差。 */
-private const val ASPECT_RATIO_TOLERANCE = 0.01f
-
-/** 初始化超时只显示错误，绝不靠它强行揭示视频。 */
-private const val SURFACE_STARTUP_TIMEOUT_MS = 10_000L
+/**
+ * 视频就绪后，加载遮挡层淡出的时长（ms）。
+ *
+ * 盖了这么久，突然撤掉会「啪」地亮起来；淡出让首帧平滑地透出来。
+ * 200ms 足够看出是过渡、又不至于让用户多等一个明显的一拍。
+ */
+private const val SURFACE_REVEAL_FADE_MS = 200
 
 /**
- * 计算旋转后实际显示到屏幕上的宽高比。
+ * 视频加载遮罩（黑幕 + 转圈指示）的显示状态。
  *
- * 不能只看编码宽高：变形片源要乘 SAR；旋转 90°/270° 后显示宽高还要互换。
+ * 由 Media3 Compose 的 [PresentationState] 驱动，区分「正在等首帧」「纯音频」「出错」三种语义，
+ * 避免纯音频或解码失败时一直显示转圈，也避免 `videoSizeDp` 尚未到位前提前揭开未缩放画面。
  */
-internal fun displayAspectRatio(
-    width: Int,
-    height: Int,
-    pixelWidthHeightRatio: Float,
-    rotationDegrees: Int,
-): Float? {
-    if (width <= 0 || height <= 0 ||
-        !pixelWidthHeightRatio.isFinite() || pixelWidthHeightRatio <= 0f
-    ) {
-        return null
-    }
-    val unrotatedRatio = width * pixelWidthHeightRatio / height
-    val rotation = ((rotationDegrees % 360) + 360) % 360
-    return if (rotation == 90 || rotation == 270) 1f / unrotatedRatio else unrotatedRatio
-}
+internal data class VideoCoverState(
+    val showCover: Boolean,
+    val showLoadingSpinner: Boolean,
+)
 
-/** 当前 Surface 是否已经按目标显示比例布局（允许 Media3 同款的 1% 舍入/形变余量）。 */
-internal fun matchesDisplayAspectRatio(width: Int, height: Int, targetRatio: Float): Boolean {
-    if (width <= 0 || height <= 0 || !targetRatio.isFinite() || targetRatio <= 0f) return false
-    val actualRatio = width.toFloat() / height
-    return abs(actualRatio / targetRatio - 1f) <= ASPECT_RATIO_TOLERANCE
-}
-
-private fun Tracks.selectedVideoAspectRatio(): Float? {
-    for (group in groups) {
-        if (group.type != C.TRACK_TYPE_VIDEO || group.length == 0) continue
-        // 正常情况下视频轨一定被选中；个别容器第一轮 onTracksChanged 还没打上选中标记，
-        // 此时第一条视频轨就是即将播放的那条（本应用不会主动禁用视频轨）。
-        val selectedIndex = (0 until group.length).firstOrNull(group::isTrackSelected) ?: 0
-        val format = group.getTrackFormat(selectedIndex)
-        return displayAspectRatio(
-            width = format.width,
-            height = format.height,
-            pixelWidthHeightRatio = format.pixelWidthHeightRatio,
-            rotationDegrees = format.rotationDegrees,
-        )
+internal fun computeVideoCoverState(
+    hasMediaUri: Boolean,
+    coverSurface: Boolean,
+    hasVideoSize: Boolean,
+    audioOnly: Boolean,
+    hasError: Boolean,
+): VideoCoverState {
+    if (hasError) {
+        return VideoCoverState(showCover = true, showLoadingSpinner = false)
     }
-    return null
+    if (!hasMediaUri) {
+        return VideoCoverState(showCover = true, showLoadingSpinner = true)
+    }
+    if (audioOnly) {
+        // 纯音频没有视频帧可揭示：无字幕轨时 coverSurface 为 true（保持纯黑底且不转圈）；
+        // 有字幕轨时 PresentationState 会把 coverSurface 置 false，顺势揭开以显示字幕。
+        return VideoCoverState(showCover = coverSurface, showLoadingSpinner = false)
+    }
+    val waitingFirstFrame = coverSurface || !hasVideoSize
+    return VideoCoverState(showCover = waitingFirstFrame, showLoadingSpinner = waitingFirstFrame)
 }
 
 private fun Tracks.hasVideoTrack(): Boolean = groups.any { it.type == C.TRACK_TYPE_VIDEO }
@@ -344,6 +347,7 @@ private object Overlay {
  * 竖屏视频、录屏在竖屏下才不被压成中间一条），控制栏右下角的全屏按钮在「横屏全屏 ↔ 跟随系统」之间切换。
  * 窄屏（低于 [COMPACT_WIDTH_DP]）下上下控制栏整体收紧一档，控制项才在一行里排得开。
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     onBack: () -> Unit,
@@ -367,19 +371,23 @@ fun PlayerScreen(
 
     // 媒体会话 + 系统媒体通知（控制中心 / 通知栏的播放控件），与播放器同生共死。
     val mediaSession = remember(solidPlayer) { PlaybackMediaSession(context, solidPlayer.player) }
+    // Media3 官方 Compose 呈现状态：统一跟踪视频真实显示尺寸（含 SAR / 旋转）与首帧遮罩时机，
+    // 切集重置轨道时自动重新拉上遮罩（keepContentOnReset = false）。
+    val presentationState = rememberPresentationState(
+        player = solidPlayer.player,
+        keepContentOnReset = false,
+    )
     var engine by remember { mutableStateOf<DanmakuEngine?>(null) }
-    /** 拿到 PlayerView 才能设置内置字幕层的样式（字号 / 描边 / 去黑底） */
-    var playerView by remember { mutableStateOf<PlayerView?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
 
     /**
-     * 当前视频的**内嵌字幕轨道**列表 + 字幕轨道菜单展开状态。
+     * 当前视频的字幕轨道列表（容器内嵌 + 同目录外挂）+ 字幕轨道菜单展开状态。
      *
-     * 字幕轨道来自视频容器本身（不是旁挂字幕文件），所以列表随 `onTracksChanged` 刷新 ——
-     * 换集（原地换源）后轨道会整体换掉，必须重新读一遍。
+     * 列表随 `onTracksChanged` 刷新 —— 换集（原地换源）后轨道会整体换掉，必须重新读一遍。
      */
-    var subtitleTracks by remember { mutableStateOf<List<EmbeddedSubtitleTrack>>(emptyList()) }
+    var subtitleTracks by remember { mutableStateOf<List<SubtitleTrackOption>>(emptyList()) }
+    var assOverlayActive by remember { mutableStateOf(false) }
     var subtitleMenuOpen by remember { mutableStateOf(false) }
     /** 本集是否已经按「默认字幕语言」自动套用过一次，避免用户手动关字幕后又被自动打开。 */
     var subtitleAutoApplied by remember { mutableStateOf(false) }
@@ -399,17 +407,10 @@ fun PlayerScreen(
     /** 方向策略；默认跟随系统（尊重系统方向锁定），不强制旋转 */
     var orientationMode by remember { mutableStateOf(OrientationMode.FOLLOW) }
 
-    /**
-     * 当前源是否可以把视频画面交给用户看。
-     *
-     * Surface 会先与播放器断开，等显示比例和布局都确定后才重新绑定；黑幕只覆盖这段
-     * 初始化过程，不再用固定延时猜测 Surface 何时就绪。
-     */
-    var surfaceRevealed by remember { mutableStateOf(false) }
-    /** 当前源是否应在首帧就绪后自动起播；退到后台或用户暂停会取消这次自动起播。 */
-    var autoStartPending by remember { mutableStateOf(true) }
-    /** 视频初始化/解码失败时的可读错误；非 null 时保持黑色画面并显示提示。 */
-    var startupError by remember { mutableStateOf<String?>(null) }
+    /** 当前源是否为纯音频（无视频轨）：避免一直显示视频加载转圈。 */
+    var audioOnly by remember { mutableStateOf(false) }
+    /** 播放/解码失败时的可读错误；非 null 时保持黑色画面并显示提示。 */
+    var playbackError by remember { mutableStateOf<String?>(null) }
 
     /**
      * 窄屏走紧凑控件（见 [COMPACT_WIDTH_DP]）。
@@ -483,19 +484,8 @@ fun PlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, solidPlayer) {
         val observer = LifecycleEventObserver { _, event ->
-            val player = solidPlayer.player
-            if (event == Lifecycle.Event.ON_RESUME) {
-                // 只补「进页时尚未 RESUMED」这一条路径。ON_STOP 会清掉 autoStartPending，
-                // 所以从后台回来不会因为这里而自动恢复播放。
-                if (surfaceRevealed && autoStartPending) {
-                    autoStartPending = false
-                    solidPlayer.play()
-                }
-                return@LifecycleEventObserver
-            }
             if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
-            // 首帧尚未就绪就退后台时，也要取消待自动起播；否则 Surface 在后台就绪会突然出声。
-            autoStartPending = false
+            val player = solidPlayer.player
             // playWhenReady 而不是 isPlaying：正在缓冲、还没出声时也要一并按停，
             // 否则缓冲一完成就会在后台自己响起来
             if (!player.playWhenReady) return@LifecycleEventObserver
@@ -546,14 +536,14 @@ fun PlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                // 每次轨道可用性变化（起播 / 换集 / 手动切轨）都重读一遍内嵌字幕轨列表。
-                subtitleTracks = solidPlayer.embeddedSubtitleTracks()
+                // 每次轨道可用性变化（起播 / 换集 / 手动切轨）都重读一遍字幕轨列表与 ASS 叠层状态。
+                subtitleTracks = solidPlayer.subtitleTracks()
+                assOverlayActive = solidPlayer.isAssOverlayActive()
+                audioOnly = tracks.groups.isNotEmpty() && !tracks.hasVideoTrack()
             }
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                // 首帧尚未揭示时，通知栏/耳机/控制栏的显式暂停必须取消待自动播放；
-                // 反过来，门控期间用户主动点播放也表达了下述意图，就绪后应继续。
-                if (!surfaceRevealed) autoStartPending = playWhenReady
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = context.getString(R.string.player_error_video_unavailable)
             }
         }
         player.addListener(listener)
@@ -561,228 +551,36 @@ fun PlayerScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    // ── 视频 Surface 初始化：先定比例，再绑定输出 ─────────────────
-    //
-    // 初始比例未知时，PlayerView 的 SurfaceView 是 MATCH_PARENT。若直接绑定播放器，
-    // 首帧可能先在这个全屏 Surface 上渲染，随后比例重排才把它缩回正常大小。
-    //
-    // 这里先在无视频输出的情况下 prepare；拿到当前源的显示比例后，先让不可见的
-    // PlayerView 完成布局，再绑定 Surface。最终揭示必须同时等到：Surface 的真实尺寸
-    // 符合目标比例、首帧已渲染、下一次 preDraw 已发生。没有固定延时或强制揭示兜底。
-    DisposableEffect(state.uri, playerView) {
-        val uri = state.uri
-        val currentPlayerView = playerView
-        val player = solidPlayer.player
-
-        surfaceRevealed = false
-        autoStartPending = true
-        startupError = null
-        // PlayerView.setPlayer() 在 factory 里已经绑定过 Surface；准备新媒体前显式断开，
-        // 避免 Android 14+ 的 attachment 生命周期让隐藏 Surface 仍继续接收首帧。
-        (currentPlayerView?.videoSurfaceView as? SurfaceView)?.let(player::clearVideoSurfaceView)
-        currentPlayerView?.visibility = View.INVISIBLE
-
-        if (uri == null || currentPlayerView == null) {
-            onDispose { }
-        } else {
-            var active = true
-            var targetRatio: Float? = null
-            var ratioVersion = 0L
-            var surfaceAttached = false
-            var surfaceLayoutMatches = false
-            var surfaceSizeMatches = false
-            var firstFrameRendered = false
-            var revealScheduled = false
-            var reportedSurfaceWidth = 0
-            var reportedSurfaceHeight = 0
-
-            fun isCurrentSource(): Boolean = active &&
-                player.currentMediaItem?.localConfiguration?.uri?.toString() == uri
-
-            fun startPlaybackIfNeeded() {
-                if (!active || !autoStartPending ||
-                    !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                ) {
-                    return
-                }
-                autoStartPending = false
-                player.play()
-            }
-
-            fun failStartup() {
-                if (!active) return
-                active = false
-                autoStartPending = false
-                (currentPlayerView.videoSurfaceView as? SurfaceView)
-                    ?.let(player::clearVideoSurfaceView)
-                player.pause()
-                currentPlayerView.visibility = View.INVISIBLE
-                startupError = context.getString(R.string.player_error_video_unavailable)
-            }
-
-            fun maybeRevealSurface() {
-                if (!active || surfaceRevealed || revealScheduled ||
-                    !firstFrameRendered || !surfaceLayoutMatches || !surfaceSizeMatches
-                ) {
-                    return
-                }
-                val surface = currentPlayerView.videoSurfaceView ?: return
-                val expectedVersion = ratioVersion
-                revealScheduled = true
-                surface.doOnPreDraw {
-                    if (!active) return@doOnPreDraw
-                    if (expectedVersion != ratioVersion) {
-                        // 等 preDraw 期间比例又变了：旧放行作废，按新比例重新检查。
-                        revealScheduled = false
-                        maybeRevealSurface()
-                        return@doOnPreDraw
-                    }
-                    revealScheduled = false
-                    surfaceRevealed = true
-                    startPlaybackIfNeeded()
-                }
-            }
-
-            /**
-             * 不能只等 `onSurfaceSizeChanged`：比例变化后如果整数像素尺寸恰好不变，
-             * Android 不会再发一次回调。这里直接读 SurfaceHolder 的当前 frame，并和
-             * 已收到的回调尺寸一起作为同一份「真实 Surface 已就绪」判据。
-             */
-            fun refreshSurfaceSize() {
-                val ratio = targetRatio
-                val surface = currentPlayerView.videoSurfaceView as? SurfaceView
-                if (!surfaceAttached || ratio == null || surface == null) {
-                    surfaceSizeMatches = false
-                    return
-                }
-
-                val frame = runCatching { surface.holder.surfaceFrame }.getOrNull()
-                val holderSurfaceValid = runCatching { surface.holder.surface.isValid }
-                    .getOrDefault(false)
-                val holderMatches = holderSurfaceValid && frame != null &&
-                    frame.width() > 0 && frame.height() > 0 &&
-                    frame.width() == surface.width && frame.height() == surface.height &&
-                    matchesDisplayAspectRatio(frame.width(), frame.height(), ratio)
-                val reportedMatches = reportedSurfaceWidth > 0 && reportedSurfaceHeight > 0 &&
-                    reportedSurfaceWidth == surface.width &&
-                    reportedSurfaceHeight == surface.height &&
-                    matchesDisplayAspectRatio(
-                        reportedSurfaceWidth,
-                        reportedSurfaceHeight,
-                        ratio,
-                    )
-                surfaceSizeMatches = holderMatches || reportedMatches
-            }
-
-            fun updateSurfaceLayout() {
-                if (!active) return
-                val ratio = targetRatio
-                val surface = currentPlayerView.videoSurfaceView
-                surfaceLayoutMatches = ratio != null && surface != null && surface.isLaidOut &&
-                    matchesDisplayAspectRatio(surface.width, surface.height, ratio)
-
-                if (surfaceLayoutMatches && !surfaceAttached && surface is SurfaceView) {
-                    // 此时不可见布局已经采用正确比例；Surface 第一次接收视频就是这个尺寸。
-                    surfaceAttached = true
-                    currentPlayerView.visibility = View.VISIBLE
-                    player.setVideoSurfaceView(surface)
-                }
-                refreshSurfaceSize()
-                maybeRevealSurface()
-            }
-
-            fun prepareSurface(ratio: Float) {
-                if (!active || surfaceRevealed || startupError != null) return
-                val previous = targetRatio
-                if (previous == null || abs(previous - ratio) > 0.0001f) {
-                    targetRatio = ratio
-                    ratioVersion++
-                    surfaceSizeMatches = false
-                    surfaceLayoutMatches = false
-                    currentPlayerView
-                        .findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
-                        .setAspectRatio(ratio)
-                }
-                updateSurfaceLayout()
-            }
-
-            val listener = object : Player.Listener {
-                override fun onTracksChanged(tracks: Tracks) {
-                    if (!isCurrentSource()) return
-                    if (tracks.groups.isNotEmpty() && !tracks.hasVideoTrack()) {
-                        // 纯音频没有视频比例可等：保持黑色画面，但不能因此永远不起播。
-                        surfaceRevealed = true
-                        startPlaybackIfNeeded()
-                        return
-                    }
-                    tracks.selectedVideoAspectRatio()?.let(::prepareSurface)
-                }
-
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (!isCurrentSource()) return
-                    displayAspectRatio(
-                        width = videoSize.width,
-                        height = videoSize.height,
-                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
-                        rotationDegrees = 0, // Media3 已在 VideoSize 内应用旋转
-                    )?.let(::prepareSurface)
-                }
-
-                override fun onSurfaceSizeChanged(width: Int, height: Int) {
-                    if (!isCurrentSource()) return
-                    reportedSurfaceWidth = width
-                    reportedSurfaceHeight = height
-                    refreshSurfaceSize()
-                    maybeRevealSurface()
-                }
-
-                override fun onRenderedFirstFrame() {
-                    if (!isCurrentSource() || !surfaceAttached) return
-                    firstFrameRendered = true
-                    maybeRevealSurface()
-                }
-
-                override fun onPlayerError(error: PlaybackException) {
-                    if (!isCurrentSource()) return
-                    failStartup()
-                }
-            }
-
-            val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                updateSurfaceLayout()
-            }
-            val startupTimeout = Runnable {
-                if (active && !surfaceRevealed) failStartup()
-            }
-            player.addListener(listener)
-            currentPlayerView.addOnLayoutChangeListener(layoutListener)
-            currentPlayerView.videoSurfaceView?.addOnLayoutChangeListener(layoutListener)
-            currentPlayerView.postDelayed(startupTimeout, SURFACE_STARTUP_TIMEOUT_MS)
-
-            onDispose {
-                active = false
-                currentPlayerView.removeCallbacks(startupTimeout)
-                player.removeListener(listener)
-                currentPlayerView.removeOnLayoutChangeListener(layoutListener)
-                currentPlayerView.videoSurfaceView?.removeOnLayoutChangeListener(layoutListener)
-            }
-        }
-    }
-
-    // ── 起播：先 prepare，首帧就绪后由上面的门控恢复播放 ──────────
+    // ── 起播：交给 PlayerSurface 与 PresentationState 同步首帧与比例 ──
     //
     // 标题 / 副标题一并塞进 MediaItem 的元数据：系统媒体控件上显示的就是它们
-    // （见 PlaybackMediaSession）。playerView 未创建前不加载，保证尺寸监听器先注册。
-    LaunchedEffect(state.uri, state.startPositionMs, playerView) {
+    // （见 PlaybackMediaSession）。若加载触发时页面已退到后台，不自动起播。
+    LaunchedEffect(state.uri, state.startPositionMs) {
         val uri = state.uri ?: return@LaunchedEffect
-        if (playerView == null) return@LaunchedEffect
+        playbackError = null
+        audioOnly = false
+        val shouldAutoPlay = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         solidPlayer.setMedia(
             uri = Uri.parse(uri),
             startPositionMs = state.startPositionMs,
-            autoPlay = false,
+            autoPlay = shouldAutoPlay,
             title = state.fileName,
             subtitle = episodeLabelText,
+            externalSubtitles = state.externalSubtitles,
+            externalFonts = state.externalFonts,
+            assNativeStyleEnabled = state.subtitlePrefs.assNativeStyleEnabled,
         )
+        assOverlayActive = false
+    }
+
+    // 播放中途切换「ASS 特效原样渲染」开关时原地重载，保持当前进度即时生效。
+    LaunchedEffect(state.subtitlePrefs.assNativeStyleEnabled, state.uri) {
+        if (state.uri == null) return@LaunchedEffect
+        val desired = state.subtitlePrefs.assNativeStyleEnabled
+        if (solidPlayer.assNativeStyleEnabled != desired) {
+            solidPlayer.setAssNativeStyleEnabled(desired)
+            assOverlayActive = solidPlayer.isAssOverlayActive()
+        }
     }
 
     // 通知上的两行文字跟着当前文件与集数走（「下一集」原地换源后要跟着换）
@@ -827,13 +625,6 @@ fun PlayerScreen(
         engine?.setConfig(state.danmakuConfig)
     }
 
-    // ── 字幕样式接线 ─────────────────────────────────────────────
-    // 字幕由 PlayerView 内置的字幕层渲染，偏好一变就重新套一遍样式，
-    // 所以在设置面板里拖字号滑杆时，画面上的字幕是**即时**跟着变的。
-    LaunchedEffect(playerView, state.subtitlePrefs) {
-        playerView?.applySubtitleStyle(state.subtitlePrefs)
-    }
-
     // ── 默认字幕语言：每集只自动套用一次 ────────────────────────────
     //
     // 轨道列表在起播后由 `onTracksChanged` 填充。本集第一次拿到非空轨道列表时，
@@ -848,9 +639,11 @@ fun PlayerScreen(
     LaunchedEffect(subtitleTracks, state.subtitlePrefs.defaultLanguage, subtitleAutoApplied) {
         if (subtitleAutoApplied || subtitleTracks.isEmpty()) return@LaunchedEffect
         val language = state.subtitlePrefs.defaultLanguage
-        val match = subtitleTracks.firstOrNull { language.matches(it.language) }
+        val match = subtitleTracks.firstOrNull {
+            language.matches(it.language) || language.matches(it.label)
+        }
         if (match != null && !match.selected) {
-            solidPlayer.selectSubtitleTrack(match.indexInGroup)
+            solidPlayer.selectSubtitleTrack(match)
         }
         // 无论是否命中都标记为已处理：命中就固定住，没命中就尊重播放器默认选择。
         subtitleAutoApplied = true
@@ -902,8 +695,34 @@ fun PlayerScreen(
         }
     }
 
-    // 面板打开时返回键先收面板，而不是直接退出播放页。
-    // （原来用的是 ModalBottomSheet，它自带这个行为；换成自绘浮层后必须自己补上）
+    // ── 返回的优先级链：设置面板 > 横屏全屏 > 交给导航栈 ──────────
+    //
+    // 两个 BackHandler 只是「声明各自启用时返回该做什么」；按键与边缘手势的分发
+    // 全部由系统的 OnBackPressedDispatcher 完成（Android 13+ 预测性返回下，被启用的
+    // 回调在手势期间收到 onBackStarted/Progressed，系统播放默认的返回指示动画，
+    // 松手提交才执行 —— 不需要、也不应该自己去监听边缘滑动）。
+    //
+    // 组合顺序决定优先级：**后组合的 BackHandler 先收到返回**。所以把「全屏」放在
+    // 「设置面板」之前组合：
+    // 1. 弹幕设置面板开着 → 返回先收面板（原来用 ModalBottomSheet 时它自带这个
+    //    行为，换成自绘浮层后必须自己补上）；
+    // 2. 面板关着且处于横屏全屏 → 返回先退回「跟随系统」（与 bilibili / YouTube 的
+    //    全屏返回一致），再按一次才离开播放页。这也避免了「pop 之后 onDispose 才
+    //    恢复方向」造成的「先横屏看一眼列表、再转回竖屏」的二次旋转；
+    // 3. 两者都不成立 → 不拦截，交给 NavHost 的预测性返回：侧滑时文件夹页跟手
+    //    滑入（见 AppNav），返回键则走 popExitTransition 滑出。
+    //
+    // 控制栏的显隐**刻意不参与**这条链：它是瞬态浮层（点画面即切），若返回先唤出
+    // 控制栏，离开播放页就要按两次。底栏的倍速 / 字幕菜单也不用管 —— Compose 的
+    // Popup 在 Android 13+ 会自己注册 OnBackInvokedCallback、旧版本走按键事件，
+    // 菜单开着时返回先收菜单。
+    //
+    // 与边缘手势的相处方式：画面上的横滑调进度**不抢占**系统保留的边缘区
+    // （没有用 systemGestureExclusion 之类去偷返回手势）；从边缘起手的滑动被系统
+    // 认领时，指针流会被取消，下面的手势层在取消路径里只做清理、不落 seek。
+    BackHandler(enabled = orientationMode.isFullscreen) {
+        orientationMode = OrientationMode.FOLLOW
+    }
     BackHandler(enabled = showSettings) { dismissSettings() }
 
     // 播完自动接下一集
@@ -937,25 +756,52 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
+            val coverState = computeVideoCoverState(
+                hasMediaUri = state.uri != null,
+                coverSurface = presentationState.coverSurface,
+                hasVideoSize = presentationState.videoSizeDp != null,
+                audioOnly = audioOnly,
+                hasError = playbackError != null,
+            )
+
             VideoSurface(
-                player = solidPlayer.player,
-                onPlayerViewReady = { playerView = it },
+                solidPlayer = solidPlayer,
+                presentationState = presentationState,
+                subtitlePrefs = state.subtitlePrefs,
+                showAssOverlay = assOverlayActive && !coverState.showCover,
                 onDanmakuViewReady = { danmakuView ->
                     if (engine == null) engine = DanmakuEngine(danmakuView)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // 初始化期间最后一道黑色遮挡。真正的防拉伸由上面的启动门控保证：
-            // 先断开视频输出、按比例完成不可见布局，再绑定 Surface；这里只负责把
-            // 「Surface 已绑定，但真实尺寸/首帧/preDraw 尚未全部就绪」的空档盖住。
-            // 这一层没有任何指针输入修饰符，不参与命中测试，不会挡住下面的手势层。
-            if (!surfaceRevealed) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            // 首帧与比例就绪前的遮挡层：由 Media3 Compose 的 PresentationState 驱动，
+            // 在首帧渲染完成且视频显示尺寸就位前保持纯黑 + 转圈，避免 SurfaceView 重排期的闪烁；
+            // 就绪后平滑淡出（200ms），淡出期间不拦截任何手势。
+            // 纯音频与解码出错时收起转圈（出错时在上方展示可读错误文案）。
+            AnimatedVisibility(
+                visible = coverState.showCover,
+                enter = EnterTransition.None,
+                exit = fadeOut(tween(SURFACE_REVEAL_FADE_MS)),
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                    if (coverState.showLoadingSpinner) {
+                        // semantics 的 lambda 不是 @Composable，描述文字要先在 Composable 体里取好
+                        val loadingDescription = stringResource(R.string.player_cd_loading)
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(48.dp)
+                                .semantics { contentDescription = loadingDescription },
+                            color = Color.White,
+                            trackColor = Color.Transparent,
+                        )
+                    }
+                }
             }
 
-            // 视频初始化超时 / 解码失败时只显示这句话，保持黑色底，绝不强行揭示视频。
-            startupError?.let { message ->
+            // 解码/播放失败时保持黑色底并展示可读错误文案。
+            playbackError?.let { message ->
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1071,10 +917,11 @@ fun PlayerScreen(
 
             // 弹幕设置面板打开时收起上下控制栏：面板纵向铺满整屏，
             // 留着控制栏会被面板盖掉右半边，看起来像按钮凭空断了一截
+            val motion = ExpressiveTheme.motion
             AnimatedVisibility(
                 visible = controlsVisible && !showSettings,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
+                exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 val defaultTitle = stringResource(R.string.player_topbar_default_title)
@@ -1092,8 +939,8 @@ fun PlayerScreen(
 
             AnimatedVisibility(
                 visible = controlsVisible && !showSettings,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
+                exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 PlayerBottomBar(
@@ -1122,13 +969,15 @@ fun PlayerScreen(
                     onToggleDanmaku = viewModel::toggleDanmaku,
                     onOpenSettings = { showSettings = true },
                     onSubtitleMenuOpenChange = { subtitleMenuOpen = it },
-                    onSubtitleTrackSelected = { index ->
-                        solidPlayer.selectSubtitleTrack(index)
+                    onSubtitleTrackSelected = { track ->
+                        solidPlayer.selectSubtitleTrack(track)
+                        assOverlayActive = solidPlayer.assNativeStyleEnabled && track.isAss
                         // 手动选择后不再接受自动套用，尊重用户的显式表达
                         subtitleAutoApplied = true
                     },
                     onSubtitleOff = {
                         solidPlayer.disableSubtitles()
+                        assOverlayActive = false
                         subtitleAutoApplied = true
                     },
                     onNextEpisode = goToNextEpisode,
@@ -1187,20 +1036,6 @@ fun PlayerScreen(
                 }
             }
 
-            // 弹幕侧的异常提示：只在控制层可见时出现，避免长时间遮挡画面
-            AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                OverlayBanner(
-                    state = state,
-                    onRetry = viewModel::retryDanmaku,
-                    modifier = Modifier.padding(top = 64.dp),
-                )
-            }
-
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
@@ -1212,15 +1047,26 @@ fun PlayerScreen(
             // 它要盖住画面、盖住控制栏，并且面板外侧的点击层要能挡住下层所有手势
             PlaySettingsPanel(
                 visible = showSettings,
+                episodeId = state.episodeId,
+                matchedAnimeTitle = state.matchedAnimeTitle,
+                matchedEpisodeTitle = state.matchedEpisodeTitle,
+                danmakuStatusText = danmakuStatusText,
+                identifying = state.identifying,
+                cachedCandidates = state.cachedCandidates,
                 prefs = state.danmakuPrefs,
                 subtitlePrefs = state.subtitlePrefs,
+                assOverlayActive = assOverlayActive,
                 blockedCount = state.blockedCount,
                 offsetMs = state.offsetMs,
+                onRetryIdentify = viewModel::manualRetryIdentify,
+                onReloadDanmaku = viewModel::reloadDanmaku,
+                onSelectCandidate = viewModel::selectCachedCandidate,
                 onAlphaChange = viewModel::setAlphaPercent,
                 onTextScaleChange = viewModel::setTextScalePercent,
                 onScrollSecondsChange = viewModel::setScrollSeconds,
                 onStrokeWidthChange = viewModel::setStrokeWidthDp,
                 onDisplayAreaChange = viewModel::setDisplayAreaPercent,
+                onSubtitleAssNativeStyleChange = viewModel::setSubtitleAssNativeStyleEnabled,
                 onSubtitleTextSizeChange = viewModel::setSubtitleTextSizeSp,
                 onSubtitleOutlineChange = viewModel::setSubtitleOutlineEnabled,
                 // 滑杆松手 / 开关切换 / 面板关闭时落库。拖动过程中只改内存，见 PlayerViewModel 里的说明。
@@ -1232,50 +1078,6 @@ fun PlayerScreen(
                 onReset = viewModel::resetStyles,
                 onDismiss = dismissSettings,
             )
-        }
-    }
-}
-
-/**
- * 画面顶部的提示条。
- *
- * 三种情况会露头：「点开即识别」正在跑（纯提示，不给按钮）、
- * 文件没能识别出弹幕库（给「重试」= 再发一次识别）、弹幕加载失败（给「重试」= 再拉一次）。
- * 其余情况不打扰用户 —— 文档 §11「任何弹幕相关的失败都不能阻塞播放」。
- *
- * **多候选是个例外：一律不露头**（见 [PlayerUiState.ambiguous]）。那种情况多提示一句
- * 只是噪音 —— 用户此刻正要开始看片，而他能做的动作只有「回媒体库手动选」，
- * 不如直接按无弹幕播过去。注意它挡不住：这时 `episodeId == null`，
- * 下面 `noEpisode` 那半边本来就会让提示条弹出来。
- */
-@Composable
-private fun OverlayBanner(
-    state: PlayerUiState,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (!state.ready) return
-    if (state.ambiguous) return
-
-    val noEpisode = state.episodeId == null
-    // 识别中一定显示；其余只在「未识别」或「弹幕加载失败」时显示
-    if (!state.matching && !noEpisode && !state.retryable) return
-
-    Row(
-        modifier = modifier
-            .background(color = Color(0x99000000), shape = MaterialTheme.shapes.small)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = state.danmakuStatus.asString(),
-            color = Color.White,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        // 识别中不给重试：请求还在飞，再点一下只会多打一次服务端
-        if (state.retryable) {
-            TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
         }
     }
 }
@@ -1359,7 +1161,7 @@ private fun PlayerBottomBar(
     episodeLabel: UiText?,
     speed: Float,
     speedMenuOpen: Boolean,
-    subtitleTracks: List<EmbeddedSubtitleTrack>,
+    subtitleTracks: List<SubtitleTrackOption>,
     subtitleMenuOpen: Boolean,
     hasNext: Boolean,
     nextEpisodeTitle: String?,
@@ -1369,7 +1171,7 @@ private fun PlayerBottomBar(
     onToggleDanmaku: () -> Unit,
     onOpenSettings: () -> Unit,
     onSubtitleMenuOpenChange: (Boolean) -> Unit,
-    onSubtitleTrackSelected: (Int) -> Unit,
+    onSubtitleTrackSelected: (SubtitleTrackOption) -> Unit,
     onSubtitleOff: () -> Unit,
     onNextEpisode: () -> Unit,
     onSpeedMenuOpenChange: (Boolean) -> Unit,
@@ -1714,11 +1516,11 @@ private fun DanmakuToggle(enabled: Boolean, compact: Boolean, onClick: () -> Uni
  */
 @Composable
 private fun SubtitleTrackButton(
-    tracks: List<EmbeddedSubtitleTrack>,
+    tracks: List<SubtitleTrackOption>,
     expanded: Boolean,
     compact: Boolean,
     onExpandedChange: (Boolean) -> Unit,
-    onTrackSelected: (Int) -> Unit,
+    onTrackSelected: (SubtitleTrackOption) -> Unit,
     onSubtitleOff: () -> Unit,
 ) {
     // 有任一条轨道被选中 → 认为字幕是「开」的，用亮白；否则用暗白
@@ -1757,7 +1559,7 @@ private fun SubtitleTrackButton(
                         text = { Text(track.label) },
                         trailingIcon = if (track.selected) check else null,
                         onClick = {
-                            onTrackSelected(track.indexInGroup)
+                            onTrackSelected(track)
                             onExpandedChange(false)
                         },
                     )
@@ -1897,15 +1699,26 @@ private fun toggleTextStyle(compact: Boolean) =
 @Composable
 private fun PlaySettingsPanel(
     visible: Boolean,
+    episodeId: Long?,
+    matchedAnimeTitle: String?,
+    matchedEpisodeTitle: String?,
+    danmakuStatusText: String,
+    identifying: Boolean,
+    cachedCandidates: List<MatchResultV2>,
     prefs: DanmakuPreferences,
     subtitlePrefs: SubtitlePreferences,
+    assOverlayActive: Boolean,
     blockedCount: Int,
     offsetMs: Long,
+    onRetryIdentify: () -> Unit,
+    onReloadDanmaku: () -> Unit,
+    onSelectCandidate: (MatchResultV2) -> Unit,
     onAlphaChange: (Int) -> Unit,
     onTextScaleChange: (Int) -> Unit,
     onScrollSecondsChange: (Float) -> Unit,
     onStrokeWidthChange: (Float) -> Unit,
     onDisplayAreaChange: (Int) -> Unit,
+    onSubtitleAssNativeStyleChange: (Boolean) -> Unit,
     onSubtitleTextSizeChange: (Int) -> Unit,
     onSubtitleOutlineChange: (Boolean) -> Unit,
     onCommitStyle: () -> Unit,
@@ -1918,13 +1731,18 @@ private fun PlaySettingsPanel(
 ) {
     // 屏蔽词是「编辑 → 应用」两段式：滑杆要即时反馈，屏蔽词却需要重建时间轴，不适合每敲一个字就跑一次
     var rulesDraft by remember(prefs.blockRulesRaw) { mutableStateOf(prefs.blockRulesRaw) }
+    val motion = ExpressiveTheme.motion
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // 横屏给固定宽度（约占 1/3 屏宽），竖屏按比例 —— 竖屏手机上固定 320dp 会占满整块屏幕
         val panelWidth = if (maxWidth > 600.dp) 320.dp else maxWidth * 0.86f
 
         // 面板外侧的点击层：点一下就收起。未展开时整块不参与测量，也不会挡住下层手势
-        AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
+            exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1939,8 +1757,14 @@ private fun PlaySettingsPanel(
 
         AnimatedVisibility(
             visible = visible,
-            enter = slideInHorizontally(initialOffsetX = { it }),
-            exit = slideOutHorizontally(targetOffsetX = { it }),
+            enter = slideInHorizontally(
+                animationSpec = motion.defaultSpatialSpec(),
+                initialOffsetX = { it },
+            ),
+            exit = slideOutHorizontally(
+                animationSpec = motion.defaultSpatialSpec(),
+                targetOffsetX = { it },
+            ),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
             Column(
@@ -1960,7 +1784,7 @@ private fun PlaySettingsPanel(
                 ) {
                     Text(
                         text = stringResource(R.string.player_panel_title),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = ExpressiveTheme.typography.titleSmallEmphasized,
                         color = Overlay.Label,
                     )
                     TextButton(
@@ -1970,6 +1794,21 @@ private fun PlaySettingsPanel(
                         Text(stringResource(R.string.common_reset))
                     }
                 }
+
+                // ── 当前视频弹幕来源与多候选直选（不打扰看片，打开面板才可见）──────
+                DanmakuSourceCard(
+                    episodeId = episodeId,
+                    matchedAnimeTitle = matchedAnimeTitle,
+                    matchedEpisodeTitle = matchedEpisodeTitle,
+                    statusText = danmakuStatusText,
+                    identifying = identifying,
+                    cachedCandidates = cachedCandidates,
+                    onRetryIdentify = onRetryIdentify,
+                    onReloadDanmaku = onReloadDanmaku,
+                    onSelectCandidate = onSelectCandidate,
+                )
+
+                SectionDivider()
 
                 SectionTitle(stringResource(R.string.danmaku_title))
 
@@ -2146,9 +1985,36 @@ private fun PlaySettingsPanel(
 
                 SectionDivider()
 
-                // ── 字幕（走 PlayerView 内置的字幕层）──────────────────────
+                // ── 字幕（ASS 原生特效层 + 普通字幕层）──────────────────────
                 // 与弹幕刻意用同一套滑杆 / 开关形态：都是「调一个显示参数」，长得一样才好上手。
                 SectionTitle(stringResource(R.string.subtitle_title))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.subtitle_ass_native_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Overlay.Label,
+                        )
+                        Text(
+                            text = if (subtitlePrefs.assNativeStyleEnabled) {
+                                stringResource(R.string.subtitle_ass_native_on)
+                            } else {
+                                stringResource(R.string.subtitle_ass_native_off)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Overlay.Hint,
+                        )
+                    }
+                    Switch(
+                        checked = subtitlePrefs.assNativeStyleEnabled,
+                        onCheckedChange = onSubtitleAssNativeStyleChange,
+                    )
+                }
 
                 LabeledSlider(
                     label = stringResource(R.string.common_text_size_label),
@@ -2190,10 +2056,166 @@ private fun PlaySettingsPanel(
                     )
                 }
                 Text(
-                    text = stringResource(R.string.player_panel_subtitle_hint),
+                    text = stringResource(
+                        if (assOverlayActive) {
+                            R.string.player_panel_subtitle_ass_active_hint
+                        } else {
+                            R.string.player_panel_subtitle_hint
+                        },
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 播放页侧边面板顶部的「弹幕来源与状态」卡片：
+ * - 已匹配：展示作品/剧集名与状态，提供受冷却保护的「刷新弹幕」按钮；
+ * - 未匹配/已跳过/仅手动：清晰解释原因，提供显式「立即尝试识别」按钮；
+ * - 命中多候选且内存有缓存：直接列出候选供一键绑定（0 次额外 API 调用）。
+ */
+@Composable
+private fun DanmakuSourceCard(
+    episodeId: Long?,
+    matchedAnimeTitle: String?,
+    matchedEpisodeTitle: String?,
+    statusText: String,
+    identifying: Boolean,
+    cachedCandidates: List<MatchResultV2>,
+    onRetryIdentify: () -> Unit,
+    onReloadDanmaku: () -> Unit,
+    onSelectCandidate: (MatchResultV2) -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.player_panel_source_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = Overlay.Accent,
+            )
+
+            if (episodeId != null) {
+                val catalogTitle = listOfNotNull(
+                    matchedAnimeTitle?.takeIf { it.isNotBlank() },
+                    matchedEpisodeTitle?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                Text(
+                    text = catalogTitle.ifBlank {
+                        stringResource(R.string.player_panel_source_matched_unknown, episodeId)
+                    },
+                    style = ExpressiveTheme.typography.bodyMediumEmphasized,
+                    color = Overlay.Label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = Overlay.Hint,
+            )
+
+            if (episodeId == null && cachedCandidates.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.player_panel_source_candidates_title),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Overlay.Accent,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    cachedCandidates.take(5).forEachIndexed { index, candidate ->
+                        Surface(
+                            onClick = { onSelectCandidate(candidate) },
+                            shape = MaterialTheme.shapes.small,
+                            color = if (index == 0) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = candidate.animeTitle?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.common_unknown_work),
+                                    style = if (index == 0) {
+                                        ExpressiveTheme.typography.bodySmallEmphasized
+                                    } else {
+                                        MaterialTheme.typography.bodySmall
+                                    },
+                                    color = if (index == 0) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        Overlay.Label
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                candidate.episodeTitle?.takeIf { it.isNotBlank() }?.let { epTitle ->
+                                    Text(
+                                        text = epTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (index == 0) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                        } else {
+                                            Overlay.Hint
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (identifying) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = stringResource(R.string.player_panel_source_identifying),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Overlay.Hint,
+                    )
+                }
+            } else if (episodeId != null) {
+                FilledTonalButton(
+                    onClick = onReloadDanmaku,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.player_panel_source_refresh))
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onRetryIdentify,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.player_panel_source_retry_identify))
+                }
             }
         }
     }
@@ -2260,98 +2282,194 @@ private fun LabeledSlider(
 }
 
 /**
- * 视频 + 弹幕叠加层。
+ * 视频 + 字幕 + 弹幕叠加层（基于 Media3 Compose `PlayerSurface`）。
  *
- * `PlayerView`（内部是 SurfaceView）与 [DanmakuView] 都放在同一个 FrameLayout 里。
- * 由于 SurfaceView 的内容默认位于宿主窗口**之下**，后添加的 DanmakuView 天然绘制在画面之上，
- * 不需要 `setZOrderMediaOverlay` 之类的技巧。
- *
- * 控制层则完全交给上层的 Compose 浮层：`PlayerView` 自带控件已关闭，
- * 它既不受 DanmakuView 遮挡，也不需要在两种坐标系之间做换算。
- *
- * **弹幕只画在视频画面之内**：弹幕层铺满整个容器，而画面是等比适应摆放的
- * （竖屏下一个 16:9 视频只占中间一条，上下都是黑边）。所以这里监听视频 Surface 的布局，
- * 把它的真实矩形同步给 [DanmakuView.setContentRect] —— 弹幕的显示范围、轨道数、
- * 字号全部按视频本身算，不会飘到黑边上。
- *
- * **字幕**由 `PlayerView` 内置的字幕层渲染（`PlayerView.subtitleView`），
- * 所以这里要把 PlayerView 也交出去 —— 只有拿到它才能改字幕字号与描边（见 [applySubtitleStyle]）。
+ * - 视频层使用 `PlayerSurface(SURFACE_TYPE_SURFACE_VIEW)` + `resizeWithContentScale(ContentScale.Fit)`，
+ *   按 [PresentationState.videoSizeDp]（已含 SAR 与旋转）等比适应，并在 Android 14+ 自动接入
+ *   `SurfaceSyncGroup` 同步 Surface 尺寸变化与 Compose 帧绘制。
+ * - 字幕层使用独立的 [SubtitleView] 与视频层共用同一块缩放后的视频画框 `Box`，竖屏下字幕严格落在
+ *   画面内、不会掉进下方黑边；后续接入 ASS 叠加层也可直接复用这块视频画框区域。
+ * - 弹幕层（[DanmakuView]）铺满外层容器：通过 Compose `onGloballyPositioned` 把视频画框矩形换算到
+ *   容器坐标系后经 [computeDanmakuBounds] 交给 [DanmakuView.setContentRect]，实现竖屏贴合画面、
+ *   横屏放宽至整屏宽度。
+ * - 由于 `SurfaceView` 的内容位于宿主窗口之下，后绘制的 `SubtitleView` 与 `DanmakuView` 天然叠在
+ *   视频画面之上，无需 `setZOrderMediaOverlay`。
  */
+@OptIn(UnstableApi::class)
 @Composable
 private fun VideoSurface(
-    player: ExoPlayer,
-    onPlayerViewReady: (PlayerView) -> Unit,
+    solidPlayer: SolidPlayer,
+    presentationState: PresentationState,
+    subtitlePrefs: SubtitlePreferences,
+    showAssOverlay: Boolean,
     onDanmakuViewReady: (DanmakuView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            FrameLayout(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                val playerView = PlayerView(ctx).apply {
-                    useController = false          // 控制层由 Compose 浮层实现
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    this.player = player
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                }
-                addView(playerView)
-                val danmakuView = DanmakuView(ctx).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                }
-                addView(danmakuView)
+    val player = solidPlayer.player
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var containerRootPos by remember { mutableStateOf(Offset.Zero) }
+    var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
+    var surfaceRootPos by remember { mutableStateOf(Offset.Zero) }
+    var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
+    var danmakuView by remember { mutableStateOf<DanmakuView?>(null) }
 
-                // 视频 Surface 的矩形一变（起播拿到宽高、旋屏、换集）就重新同步。
-                // 容器自己也挂一个：旋屏时根布局先变，Surface 的位置可能后一步才更新，
-                // 两个监听一起兜住「位置变了但尺寸没变」的情况。
-                val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    syncDanmakuContentRect(playerView, danmakuView)
-                }
-                playerView.videoSurfaceView?.addOnLayoutChangeListener(layoutListener)
-                addOnLayoutChangeListener(layoutListener)
+    // 偏好变化（例如设置面板拖动字号滑杆）即时套用到独立字幕层。
+    LaunchedEffect(subtitleView, subtitlePrefs) {
+        subtitleView?.applySubtitleStyle(subtitlePrefs)
+    }
 
-                onPlayerViewReady(playerView)
-                onDanmakuViewReady(danmakuView)
+    // 独立 SubtitleView 不挂在 PlayerView 下，显式订阅播放器 Cue 流。
+    DisposableEffect(player, subtitleView) {
+        val view = subtitleView
+        if (view == null) {
+            onDispose { }
+        } else {
+            view.setCues(player.currentCues.cues)
+            val listener = object : Player.Listener {
+                override fun onCues(cueGroup: CueGroup) {
+                    view.setCues(cueGroup.cues)
+                }
             }
+            player.addListener(listener)
+            onDispose { player.removeListener(listener) }
+        }
+    }
+
+    // 视频画框或容器几何变化（起播拿到宽高、旋屏、换集）时重新同步弹幕可用矩形。
+    LaunchedEffect(danmakuView, containerSize, containerRootPos, surfaceSize, surfaceRootPos) {
+        val view = danmakuView ?: return@LaunchedEffect
+        if (surfaceSize.width <= 0 || surfaceSize.height <= 0) return@LaunchedEffect
+        val bounds = computeDanmakuBounds(
+            containerWidth = containerSize.width,
+            containerHeight = containerSize.height,
+            surfaceLeft = (surfaceRootPos.x - containerRootPos.x).roundToInt(),
+            surfaceTop = (surfaceRootPos.y - containerRootPos.y).roundToInt(),
+            surfaceWidth = surfaceSize.width,
+            surfaceHeight = surfaceSize.height,
+        )
+        view.setContentRect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+
+    Box(
+        modifier = modifier.onGloballyPositioned { coords ->
+            containerSize = coords.size
+            containerRootPos = coords.positionInRoot()
         },
-    )
+    ) {
+        // 视频画面与内嵌字幕共享同一块按视频真实比例缩放的画框。
+        // `.fillMaxSize()` 放在 `resizeWithContentScale` 之后，把后者放宽后的 max 约束收紧为精确画框尺寸，
+        // 避免 SubtitleView 在无字幕时被测成 0×0，同时确保 onGloballyPositioned 拿到精确的视频矩形。
+        Box(
+            modifier = Modifier
+                .resizeWithContentScale(
+                    contentScale = ContentScale.Fit,
+                    sourceSizeDp = presentationState.videoSizeDp,
+                )
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    surfaceSize = coords.size
+                    surfaceRootPos = coords.positionInRoot()
+                },
+        ) {
+            PlayerSurface(
+                player = player,
+                surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    SubtitleView(ctx).apply {
+                        isClickable = false
+                        isFocusable = false
+                        applySubtitleStyle(subtitlePrefs)
+                        subtitleView = this
+                    }
+                },
+                update = { view ->
+                    // ASS 原生特效层激活时隐去普通 SubtitleView，避免双层叠字。
+                    view.visibility = if (showAssOverlay) View.GONE else View.VISIBLE
+                },
+            )
+
+            // libass ASS 字幕叠加层：与视频画面共享精确缩放画框，
+            // 确保屏幕字、看板追踪、OPED 动效严格贴合视频帧而非飘进黑边。
+            // 隐藏时用 INVISIBLE 而非 GONE：保证视图从起播即参与测量与 layout，
+            // 让 AssSubtitleCanvasView 提前拿到精确 frameSize，避免切可见瞬间的 0x0 竞态。
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    solidPlayer.createAssSubtitleView(ctx).apply {
+                        visibility = if (showAssOverlay) View.VISIBLE else View.INVISIBLE
+                    }
+                },
+                update = { view ->
+                    view.visibility = if (showAssOverlay) View.VISIBLE else View.INVISIBLE
+                    if (showAssOverlay) {
+                        solidPlayer.refreshAssFrame()
+                    }
+                },
+            )
+        }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                DanmakuView(ctx).also { view ->
+                    danmakuView = view
+                    onDanmakuViewReady(view)
+                }
+            },
+        )
+    }
 }
 
 /**
- * 把视频画面的真实矩形（换算到弹幕层坐标系）交给弹幕层。
+ * 弹幕渲染矩形（`DanmakuView` 坐标系）。
  *
- * 用 `getLocationInWindow` 而不是直接读 `left/top`：视频 Surface 嵌在 `PlayerView`
- * 内部的 `AspectRatioFrameLayout` 里，直接读拿到的是相对那个父容器的坐标。
- *
- * 拿不到 Surface（尚未布局 / 宽高为 0）时什么都不做 —— 弹幕层保持「铺满容器」的旧行为，
- * 等下一次布局回调再纠正。
+ * 竖屏下严格贴合视频画面（防止弹幕飘进上下大黑边）；
+ * 横屏且左右存在黑边（如 20:9 手机播 16:9 视频）时，横向放开到整屏宽度（与 B 站横屏一致），
+ * 纵向依然贴合视频画面，避免弹幕在画面左右边缘被一刀切。
  */
-private fun syncDanmakuContentRect(playerView: PlayerView, danmakuView: DanmakuView) {
-    val surface = playerView.videoSurfaceView ?: return
-    if (surface.width <= 0 || surface.height <= 0) return
-    val surfacePos = IntArray(2)
-    val danmakuPos = IntArray(2)
-    surface.getLocationInWindow(surfacePos)
-    danmakuView.getLocationInWindow(danmakuPos)
-    val left = surfacePos[0] - danmakuPos[0]
-    val top = surfacePos[1] - danmakuPos[1]
-    danmakuView.setContentRect(left, top, left + surface.width, top + surface.height)
+internal data class DanmakuBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
+
+internal fun computeDanmakuBounds(
+    containerWidth: Int,
+    containerHeight: Int,
+    surfaceLeft: Int,
+    surfaceTop: Int,
+    surfaceWidth: Int,
+    surfaceHeight: Int,
+): DanmakuBounds {
+    val isLandscape = containerWidth > containerHeight
+    return if (isLandscape && containerWidth > 0 && surfaceWidth < containerWidth) {
+        DanmakuBounds(
+            left = 0,
+            top = surfaceTop,
+            right = containerWidth,
+            bottom = surfaceTop + surfaceHeight,
+        )
+    } else {
+        DanmakuBounds(
+            left = surfaceLeft,
+            top = surfaceTop,
+            right = surfaceLeft + surfaceWidth,
+            bottom = surfaceTop + surfaceHeight,
+        )
+    }
 }
 
 /**
- * 把字幕样式偏好套到 PlayerView 内置的字幕层上。
+ * 把字幕样式偏好套到独立 [SubtitleView] 字幕层上。
  *
  * ### 白字、无黑底
- * `PlayerView` 默认用 `CaptionStyleCompat.DEFAULT`，那是「白字 + **不透明黑底方块**」，
+ * `SubtitleView` 默认用 `CaptionStyleCompat.DEFAULT`，那是「白字 + **不透明黑底方块**」，
  * 而且 `SubtitleView.applyEmbeddedStyles` 默认是 true —— 字幕文件（ASS/SSA）自带的
  * 字体、字号、颜色乃至黑底会被照单全收。所以「黑底」有两个来源，必须一起关：
  *
@@ -2375,11 +2493,11 @@ private fun syncDanmakuContentRect(playerView: PlayerView, danmakuView: DanmakuV
  * 开 = `EDGE_TYPE_OUTLINE` + 黑边，关 = `EDGE_TYPE_NONE`（纯白字）。
  * 想要连续可调的描边，只能像弹幕那样自研渲染层。
  */
-private fun PlayerView.applySubtitleStyle(prefs: SubtitlePreferences) {
-    val captions = subtitleView ?: return
-    captions.setApplyEmbeddedStyles(false)
-    captions.setApplyEmbeddedFontSizes(false)
-    captions.setStyle(
+@OptIn(UnstableApi::class)
+private fun SubtitleView.applySubtitleStyle(prefs: SubtitlePreferences) {
+    setApplyEmbeddedStyles(false)
+    setApplyEmbeddedFontSizes(false)
+    setStyle(
         // Media3 1.11 起 CaptionStyleCompat 是 6 参数。逐个写清楚，顺序容易记错：
         //   foreground / background / window / edgeType / edgeColor / typeface
         // 内置层默认的那块「黑底」是 **background = BLACK**（见 CaptionStyleCompat.DEFAULT），
@@ -2397,7 +2515,7 @@ private fun PlayerView.applySubtitleStyle(prefs: SubtitlePreferences) {
             /* typeface = */ null,
         ),
     )
-    captions.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, prefs.textSizeSp.toFloat())
+    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, prefs.textSizeSp.toFloat())
 }
 
 /** 播放器时长：未就绪时 Media3 返回 `C.TIME_UNSET`（负数），统一归零。 */
