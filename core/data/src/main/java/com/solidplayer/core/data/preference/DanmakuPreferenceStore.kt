@@ -44,6 +44,8 @@ class DanmakuPreferenceStore @Inject constructor(
                     ?: DanmakuPreferenceCodec.DEFAULT_DISPLAY_AREA_PERCENT,
                 enabled = prefs[KEY_ENABLED] ?: true,
                 blockRulesRaw = prefs[KEY_BLOCK_RULES].orEmpty(),
+                autoIdentifyMode = AutoIdentifyMode.fromWire(prefs[KEY_AUTO_IDENTIFY_MODE]),
+                skipNonAnimeAutoIdentify = prefs[KEY_SKIP_NON_ANIME] ?: true,
             )
         }
         .distinctUntilChanged()
@@ -108,13 +110,21 @@ class DanmakuPreferenceStore @Inject constructor(
         dataStore.edit { prefs -> prefs[KEY_ENABLED] = enabled }
     }
 
+    suspend fun setAutoIdentifyMode(mode: AutoIdentifyMode) {
+        dataStore.edit { prefs -> prefs[KEY_AUTO_IDENTIFY_MODE] = mode.wireValue }
+    }
+
+    suspend fun setSkipNonAnimeAutoIdentify(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_SKIP_NON_ANIME] = enabled }
+    }
+
     /** 屏蔽词原文（按行分隔）。写入时统一格式化，避免尾随换行反复触发 UI 重组。 */
     suspend fun setBlockRules(raw: String) {
         val canonical = DanmakuPreferenceCodec.formatRules(DanmakuPreferenceCodec.parseRules(raw))
         dataStore.edit { prefs -> prefs[KEY_BLOCK_RULES] = canonical }
     }
 
-    /** 恢复默认（屏蔽词一并清空）。 */
+    /** 恢复默认样式（屏蔽词一并清空；识别与节流策略保持用户原选择）。 */
     suspend fun reset() {
         dataStore.edit { prefs ->
             prefs.remove(KEY_ALPHA)
@@ -144,5 +154,7 @@ class DanmakuPreferenceStore @Inject constructor(
         val KEY_DISPLAY_AREA = intPreferencesKey("danmaku_display_area_percent")
         val KEY_ENABLED = booleanPreferencesKey("danmaku_enabled")
         val KEY_BLOCK_RULES = stringPreferencesKey("danmaku_block_rules")
+        val KEY_AUTO_IDENTIFY_MODE = stringPreferencesKey("danmaku_auto_identify_mode")
+        val KEY_SKIP_NON_ANIME = booleanPreferencesKey("danmaku_skip_non_anime")
     }
 }

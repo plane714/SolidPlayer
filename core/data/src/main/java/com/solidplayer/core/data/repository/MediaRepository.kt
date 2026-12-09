@@ -2,6 +2,7 @@ package com.solidplayer.core.data.repository
 
 import android.net.Uri
 import com.solidplayer.core.data.db.EpisodeOrder
+import com.solidplayer.core.data.db.MatchState
 import com.solidplayer.core.data.db.MatchType
 import com.solidplayer.core.data.db.MediaFileDao
 import com.solidplayer.core.data.db.MediaFileDisplay
@@ -143,9 +144,20 @@ class MediaRepository @Inject constructor(
 
     // ── 待识别集合（批量识别的输入）────────────────────────────────
 
-    /** 尚未识别出 episodeId 的文件，转为扫描条目。 */
+    /** 尚未识别且不在负缓存冷却期内的待处理文件，转为扫描条目。 */
     suspend fun pendingEntries(): List<MediaFileEntry> = withContext(io) {
-        mediaFileDao.findUnmatched().map(::toEntry)
+        val expiredBefore = System.currentTimeMillis() - MatchState.NOT_FOUND_TTL_MS
+        mediaFileDao.findUnmatched(expiredBefore).map(::toEntry)
+    }
+
+    /** 统计处于 `not_found` 负缓存状态的文件数。 */
+    suspend fun countNotFound(): Int = withContext(io) {
+        mediaFileDao.countNotFound()
+    }
+
+    /** 清除所有 `not_found` 负缓存，让这些文件重新变为 `pending`。 */
+    suspend fun clearNotFoundNegativeCache(): Int = withContext(io) {
+        mediaFileDao.clearNotFoundStates(System.currentTimeMillis())
     }
 
     /**

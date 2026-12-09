@@ -100,6 +100,25 @@ data class MediaFileEntity(
      */
     @ColumnInfo(defaultValue = "0")
     val lastViewedAt: Long = 0L,
+
+    // ── DB v4：识别状态机与负缓存（减少弹弹play API 重复调用）──────────
+
+    /**
+     * 弹幕识别生命周期状态（见 [MatchState]）：
+     * `pending` / `matched` / `not_found` / `ambiguous` / `skipped_auto` / `ignored`。
+     *
+     * 为什么不复用 [matchType]：`matchType` 表达的是「成功绑定后的来源」(`hash`/`filename`/`manual`)，
+     * 而这里表达的是「是否还需要继续自动请求 API」。拆成独立列语义清晰，也不破坏 `manual` 保护。
+     */
+    @ColumnInfo(defaultValue = "'pending'")
+    val matchState: String = MatchState.PENDING,
+
+    /**
+     * 最近一次向弹弹play 发起自动识别（或落入负缓存）的时间戳（毫秒）；`0` = 从未尝试。
+     * 用于计算 `not_found` 负缓存的 7 天冷却窗口。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val matchCheckedAt: Long = 0L,
 )
 
 /**
@@ -123,6 +142,64 @@ object MatchType {
     /** 手动指定优先级最高，重扫不得覆盖 */
     const val MANUAL = "manual"
 }
+
+/** 识别状态机取值（DB v4）。 */
+object MatchState {
+    /** 尚未尝试联网识别（或文件改名/修改后自动重置） */
+    const val PENDING = "pending"
+
+    /** 已绑定到有效 episodeId */
+    const val MATCHED = "matched"
+
+    /** 已联网查询但 0 候选；冷却期内不再自动请求 */
+    const val NOT_FOUND = "not_found"
+
+    /** 已联网查询但返回多候选；不再自动请求，等待用户手动确认 */
+    const val AMBIGUOUS = "ambiguous"
+
+    /** 被本地非影视规则跳过自动识别（仍展示在文件列表，且允许随时手动识别） */
+    const val SKIPPED_AUTO = "skipped_auto"
+
+    /** 用户手动标记为无弹幕 / 不再自动识别 */
+    const val IGNORED = "ignored"
+
+    /** `not_found` 负缓存默认冷却期：7 天。 */
+    const val NOT_FOUND_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+}
+
+/**
+ * 当前文件是否属于「需要自动识别」的待处理项。
+ *
+ * - 已有 `episodeId` 或 `manual` 绑定：无需识别
+ * - `AMBIGUOUS` / `IGNORED` / `SKIPPED_AUTO`：不再自动请求
+ * - `NOT_FOUND`：7 天冷却期内不再自动请求；超期后允许重新自动尝试一次
+ * - `PENDING`：需要自动识别
+ */
+fun MediaFileEntity.needsAutoIdentify(
+    now: Long = System.currentTimeMillis(),
+    notFoundTtlMs: Long = MatchState.NOT_FOUND_TTL_MS,
+): Boolean {
+    if (episodeId != null || matchType == MatchType.MANUAL) return false
+    return when (matchState) {
+        MatchState.PENDING -> true
+        MatchState.NOT_FOUND -> matchCheckedAt <= 0L || (now - matchCheckedAt) >= notFoundTtlMs
+        MatchState.MATCHED,
+        MatchState.AMBIGUOUS,
+        MatchState.SKIPPED_AUTO,
+        MatchState.IGNORED,
+        -> false
+        else -> true
+    }
+}
+
+/** 当前文件是否处于 `not_found` 负缓存冷却期内。 */
+fun MediaFileEntity.isNotFoundCoolingDown(
+    now: Long = System.currentTimeMillis(),
+    notFoundTtlMs: Long = MatchState.NOT_FOUND_TTL_MS,
+): Boolean = episodeId == null &&
+    matchState == MatchState.NOT_FOUND &&
+    matchCheckedAt > 0L &&
+    (now - matchCheckedAt) < notFoundTtlMs
 
 /** 作品表 */
 @Entity(tableName = "anime")

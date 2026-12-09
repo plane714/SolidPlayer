@@ -234,4 +234,27 @@ class DanmakuPreferenceStoreTest {
         assertEquals(DanmakuPreferenceCodec.DEFAULT_DISPLAY_AREA_PERCENT, prefs.displayAreaPercent)
         assertTrue(prefs.enabled)
     }
+
+    @Test
+    fun `识别策略与智能跳过偏好默认值正确`() {
+        val initial = read()
+        assertEquals(AutoIdentifyMode.ON_PLAY, initial.autoIdentifyMode)
+        assertTrue(initial.skipNonAnimeAutoIdentify)
+    }
+
+    @Test
+    fun `setAutoIdentifyMode 把新模式写进 DataStore`() {
+        runBlocking { store.setAutoIdentifyMode(AutoIdentifyMode.MANUAL_ONLY) }
+        val prefs = read()
+        assertEquals(AutoIdentifyMode.MANUAL_ONLY, prefs.autoIdentifyMode)
+        assertTrue(prefs.skipNonAnimeAutoIdentify)
+    }
+
+    @Test
+    fun `setSkipNonAnimeAutoIdentify 把开关状态写进 DataStore`() {
+        runBlocking { store.setSkipNonAnimeAutoIdentify(false) }
+        val prefs = read()
+        assertEquals(AutoIdentifyMode.ON_PLAY, prefs.autoIdentifyMode)
+        assertFalse(prefs.skipNonAnimeAutoIdentify)
+    }
 }

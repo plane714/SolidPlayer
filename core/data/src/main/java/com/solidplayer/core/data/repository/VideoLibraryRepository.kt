@@ -2,6 +2,8 @@ package com.solidplayer.core.data.repository
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.solidplayer.core.data.db.FolderVideoItem
+import com.solidplayer.core.data.db.MatchState
 import com.solidplayer.core.data.db.MatchType
 import com.solidplayer.core.data.db.MediaFileDao
 import com.solidplayer.core.data.db.MediaFileEntity
@@ -82,6 +84,14 @@ class VideoLibraryRepository @Inject constructor(
     /** 某个目录下的视频（图二列表）。 */
     fun observeFolderVideos(folderPath: String): Flow<List<MediaFileEntity>> =
         mediaFileDao.observeFolderVideos(folderPath)
+
+    /** 某个目录下的视频及弹幕匹配/缓存概况。 */
+    fun observeFolderVideoItems(folderPath: String): Flow<List<FolderVideoItem>> =
+        mediaFileDao.observeFolderVideoItems(folderPath)
+
+    /** 全库已发现视频（供首页文件搜索按需订阅）。 */
+    fun observeAllVideoItems(): Flow<List<FolderVideoItem>> =
+        mediaFileDao.observeAllVideoItems()
 
     /**
      * 删除一个视频的**原始文件**（磁盘上的真实文件），成功后连带删掉库里的记录。
@@ -212,6 +222,26 @@ class VideoLibraryRepository @Inject constructor(
 
     private suspend fun insert(video: DiscoveredVideo, seenAt: Long, previous: MediaFileEntity?) {
         val parsed = FileNameParser.parse(video.displayName)
+        val fileChanged = previous != null && (
+            previous.displayName != video.displayName ||
+                previous.sizeBytes != video.sizeBytes ||
+                previous.lastModified != video.lastModified
+            )
+        val inheritedMatchState = when {
+            previous == null -> MatchState.PENDING
+            previous.episodeId != null -> MatchState.MATCHED
+            fileChanged && previous.matchState in setOf(
+                MatchState.NOT_FOUND,
+                MatchState.AMBIGUOUS,
+                MatchState.SKIPPED_AUTO,
+            ) -> MatchState.PENDING
+            else -> previous.matchState
+        }
+        val inheritedCheckedAt = if (inheritedMatchState == MatchState.PENDING) {
+            0L
+        } else {
+            previous?.matchCheckedAt ?: 0L
+        }
         mediaFileDao.insertIfAbsent(
             MediaFileEntity(
                 uri = video.uri,
@@ -236,6 +266,9 @@ class VideoLibraryRepository @Inject constructor(
                 episodeId = previous?.episodeId,
                 matchType = previous?.matchType ?: MatchType.NONE,
                 confidence = previous?.confidence ?: 0f,
+                matchState = inheritedMatchState,
+                matchCheckedAt = inheritedCheckedAt,
+                lastViewedAt = previous?.lastViewedAt ?: 0L,
                 createdAt = previous?.createdAt ?: seenAt,
                 updatedAt = seenAt,
             ),

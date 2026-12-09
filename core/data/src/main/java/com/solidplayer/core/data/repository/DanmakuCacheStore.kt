@@ -17,13 +17,22 @@ import javax.inject.Singleton
  * 策略是「原始 JSON 落盘 + DB 只存索引」，需要时按路径读文件解析。
  */
 @Singleton
-class DanmakuCacheStore @Inject constructor(
-    @ApplicationContext private val context: Context,
+class DanmakuCacheStore internal constructor(
+    private val directoryProvider: () -> File,
     private val json: Json,
 ) {
 
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        json: Json,
+    ) : this(
+        directoryProvider = { File(context.filesDir, CACHE_DIRNAME) },
+        json = json,
+    )
+
     private val directory: File
-        get() = File(context.filesDir, CACHE_DIRNAME)
+        get() = directoryProvider()
 
     fun fileFor(episodeId: Long): File = File(directory, "$episodeId.json")
 

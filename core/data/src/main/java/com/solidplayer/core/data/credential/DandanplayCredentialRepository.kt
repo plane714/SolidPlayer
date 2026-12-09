@@ -4,6 +4,7 @@ import com.solidplayer.core.data.di.BareClient
 import com.solidplayer.core.data.di.IoDispatcher
 import com.solidplayer.core.data.network.ApiResult
 import com.solidplayer.core.data.network.DandanplayApi
+import com.solidplayer.core.data.network.DandanplayRateLimiter
 import com.solidplayer.core.data.network.DandanplaySigner
 import com.solidplayer.core.data.network.DandanplaySignInterceptor
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,6 +24,7 @@ import javax.inject.Singleton
 class DandanplayCredentialRepository @Inject constructor(
     private val store: DandanplayCredentialStore,
     @BareClient private val bareClient: OkHttpClient,
+    private val rateLimiter: DandanplayRateLimiter,
     @IoDispatcher private val io: CoroutineDispatcher,
 ) {
 
@@ -36,6 +38,8 @@ class DandanplayCredentialRepository @Inject constructor(
 
     suspend fun save(appId: String, appSecret: String) {
         store.save(appId, appSecret)
+        // 更换凭据后解除旧凭据遗留的 429 冷却
+        rateLimiter.reset()
     }
 
     suspend fun clear() {

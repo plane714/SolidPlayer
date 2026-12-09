@@ -46,3 +46,18 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         db.execSQL("ALTER TABLE media_file ADD COLUMN lastViewedAt INTEGER NOT NULL DEFAULT 0")
     }
 }
+
+/**
+ * 数据库迁移（v3 → v4）。
+ *
+ * 为减少对弹弹play API 的重复调用，新增识别状态机列 `matchState` 与冷却时间戳 `matchCheckedAt`：
+ * - 已有 `episodeId` 的行迁移后直接标记为 `matched`；
+ * - 其余行默认为 `pending`、`matchCheckedAt = 0`，与升级前行为兼容。
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_file ADD COLUMN matchState TEXT NOT NULL DEFAULT 'pending'")
+        db.execSQL("ALTER TABLE media_file ADD COLUMN matchCheckedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE media_file SET matchState = 'matched' WHERE episodeId IS NOT NULL")
+    }
+}

@@ -4,6 +4,7 @@ import com.solidplayer.core.danmaku.filter.DanmakuFilter
 import com.solidplayer.core.danmaku.model.DanmakuItem
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.danmaku.parser.PFieldParser
+import com.solidplayer.core.data.db.AnimeDao
 import com.solidplayer.core.data.db.DanmakuCacheDao
 import com.solidplayer.core.data.db.DanmakuCacheEntity
 import com.solidplayer.core.data.db.PlayHistoryDao
@@ -11,12 +12,15 @@ import com.solidplayer.core.data.db.PlayHistoryEntity
 import com.solidplayer.core.data.di.IoDispatcher
 import com.solidplayer.core.data.network.ApiResult
 import com.solidplayer.core.data.network.DandanplayApi
+import com.solidplayer.core.data.network.DandanplayRateLimiter
+import com.solidplayer.core.data.network.SingleFlight
 import com.solidplayer.core.data.network.dto.CommentResponseV2
 import com.solidplayer.core.data.network.safeApiCall
 import com.solidplayer.core.data.preference.DanmakuPreferenceStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,6 +32,10 @@ data class DanmakuLoadResult(
     val fromCache: Boolean,
     /** 被屏蔽词挡掉的条数，用于给用户一个「确实生效了」的反馈 */
     val blocked: Int = 0,
+    /** 是否因网络受限/限流回退使用了已过期的本地旧缓存 */
+    val staleFallback: Boolean = false,
+    /** 缓存落盘时间戳（毫秒），0 表示刚拉取或未知 */
+    val fetchedAt: Long = 0L,
 )
 
 /**
@@ -46,19 +54,38 @@ data class DanmakuCacheStats(
  * 弹幕拉取与缓存（文档 §4.3 / §10）。
  *
  * 弹弹play 官方明确提示：**调用量过大或过于频繁会触发检测与拦截机制**。
- * 因此缓存不是可选项 —— 命中缓存直接读本地文件，不发请求。
- *
- * P2 起额外承担两件事：构建时间轴时套一道**屏蔽词过滤**，以及缓存本身的统计与清理。
+ * 缓存与节流策略：
+ * - **分级 TTL**：连载中番剧 24 小时、已完结番剧 7 天、空弹幕结果 7 天；
+ * - **Single-Flight**：同一 `episodeId` 的并发拉取合并为一次网络请求；
+ * - **Stale-While-Error**：缓存过期但联网失败/触发 429 时，优先回退使用本地旧缓存；
+ * - **启动清理宽限**：只清理超过 30 天未更新的陈旧文件，保留过期旧缓存作为断网兜底；
+ * - **手动刷新冷却**：同一剧集 60 秒内限制重复 `forceRefresh`，防手抖连点。
  */
 @Singleton
 class DanmakuRepository @Inject constructor(
     private val api: DandanplayApi,
     private val cacheDao: DanmakuCacheDao,
+    private val animeDao: AnimeDao,
     private val cacheStore: DanmakuCacheStore,
     private val playHistoryDao: PlayHistoryDao,
     private val preferenceStore: DanmakuPreferenceStore,
+    private val rateLimiter: DandanplayRateLimiter,
     @IoDispatcher private val io: CoroutineDispatcher,
 ) {
+
+    /** 同一 episodeId 的并发弹幕拉取合并为一次请求。 */
+    private val commentSingleFlight = SingleFlight<Long, ApiResult<DanmakuLoadResult>>()
+
+    /** 手动强制刷新冷却记录（episodeId → 上次刷新时间）。 */
+    private val lastForceRefreshAt = ConcurrentHashMap<Long, Long>()
+
+    /** 手动强制刷新剩余冷却秒数；`0` 表示允许刷新。 */
+    fun remainingReloadCooldownSeconds(episodeId: Long, now: Long = System.currentTimeMillis()): Long {
+        val last = lastForceRefreshAt[episodeId] ?: return 0L
+        val elapsed = now - last
+        if (elapsed >= RELOAD_COOLDOWN_MS) return 0L
+        return ((RELOAD_COOLDOWN_MS - elapsed + 999L) / 1000L).coerceAtLeast(1L)
+    }
 
     /**
      * 取某个弹幕库的时间轴。
@@ -74,31 +101,54 @@ class DanmakuRepository @Inject constructor(
         }
 
         if (!forceRefresh) {
-            readFromCache(episodeId)?.let { return@withContext ApiResult.Success(it) }
+            readFromCache(episodeId, allowExpired = false)?.let { return@withContext ApiResult.Success(it) }
         }
 
-        when (val transport = safeApiCall {
-            api.comments(
-                episodeId = episodeId,
-                from = 0L,
-                // 固定 true：第三方弹幕已全部并入，v2 里没有 /related 与 /extcomment
-                withRelated = true,
-                chConvert = 0,
-            )
-        }) {
-            is ApiResult.Failure -> transport
+        commentSingleFlight.execute(episodeId) {
+            // Single-Flight 入口内再查一次未过期缓存，避免前一个并发请求刚落盘又重复拉
+            if (!forceRefresh) {
+                readFromCache(episodeId, allowExpired = false)?.let { return@execute ApiResult.Success(it) }
+            }
 
-            is ApiResult.Success -> {
-                val response = transport.data
-                persist(episodeId, response)
-                ApiResult.Success(buildTimeline(response, fromCache = false))
+            if (forceRefresh) {
+                lastForceRefreshAt[episodeId] = System.currentTimeMillis()
+            }
+
+            when (val transport = safeApiCall(rateLimiter) {
+                api.comments(
+                    episodeId = episodeId,
+                    from = 0L,
+                    // 固定 true：第三方弹幕已全部并入，v2 里没有 /related 与 /extcomment
+                    withRelated = true,
+                    chConvert = 0,
+                )
+            }) {
+                is ApiResult.Failure -> {
+                    // 网络失败 / 429 限流时，优先回退使用本地已过期的旧缓存，避免无弹幕
+                    if (!transport.isCredentialMissing) {
+                        readFromCache(episodeId, allowExpired = true)?.let { stale ->
+                            return@execute ApiResult.Success(stale.copy(staleFallback = true))
+                        }
+                    }
+                    transport
+                }
+
+                is ApiResult.Success -> {
+                    val response = transport.data
+                    val fetchedAt = System.currentTimeMillis()
+                    persist(episodeId, response, fetchedAt)
+                    ApiResult.Success(buildTimeline(response, fromCache = false, fetchedAt = fetchedAt))
+                }
             }
         }
     }
 
-    private suspend fun readFromCache(episodeId: Long): DanmakuLoadResult? {
+    private suspend fun readFromCache(
+        episodeId: Long,
+        allowExpired: Boolean,
+    ): DanmakuLoadResult? {
         val index = cacheDao.find(episodeId) ?: return null
-        if (isExpired(index)) return null
+        if (!allowExpired && isExpired(index)) return null
 
         val response = cacheStore.readResponse(episodeId)
         if (response == null) {
@@ -106,10 +156,10 @@ class DanmakuRepository @Inject constructor(
             cacheDao.delete(episodeId)
             return null
         }
-        return buildTimeline(response, fromCache = true)
+        return buildTimeline(response, fromCache = true, fetchedAt = index.fetchedAt)
     }
 
-    private suspend fun persist(episodeId: Long, response: CommentResponseV2) {
+    private suspend fun persist(episodeId: Long, response: CommentResponseV2, fetchedAt: Long) {
         val path = cacheStore.writeResponse(episodeId, response) ?: return
         cacheDao.upsert(
             DanmakuCacheEntity(
@@ -119,7 +169,7 @@ class DanmakuRepository @Inject constructor(
                 chConvert = 0,
                 count = response.count,
                 filePath = path,
-                fetchedAt = System.currentTimeMillis(),
+                fetchedAt = fetchedAt,
             ),
         )
     }
@@ -176,10 +226,17 @@ class DanmakuRepository @Inject constructor(
     private suspend fun buildTimeline(
         response: CommentResponseV2,
         fromCache: Boolean,
+        fetchedAt: Long,
     ): DanmakuLoadResult {
         val comments = response.comments
         if (comments.isEmpty()) {
-            return DanmakuLoadResult(DanmakuTimeline.EMPTY, response.count, fromCache, blocked = 0)
+            return DanmakuLoadResult(
+                timeline = DanmakuTimeline.EMPTY,
+                count = response.count,
+                fromCache = fromCache,
+                blocked = 0,
+                fetchedAt = fetchedAt,
+            )
         }
 
         val parsed = ArrayList<DanmakuItem>(comments.size)
@@ -199,15 +256,31 @@ class DanmakuRepository @Inject constructor(
             count = response.count,
             fromCache = fromCache,
             blocked = parsed.size - kept.size,
+            fetchedAt = fetchedAt,
         )
     }
 
     /**
-     * 空结果缓存 TTL 更长 —— 避免反复请求确定没有资源的冷门剧集（文档 §10）。
+     * 分级 TTL 判定：
+     * - 空弹幕：7 天
+     * - 连载中（`anime.isOnAir == true`）：24 小时
+     * - 已完结 / 未知连载状态：7 天
      */
-    private fun isExpired(index: DanmakuCacheEntity, now: Long = System.currentTimeMillis()): Boolean {
-        val ttl = if (index.count == 0) EMPTY_TTL_MS else HIT_TTL_MS
-        return now - index.fetchedAt > ttl
+    private suspend fun isExpired(
+        index: DanmakuCacheEntity,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val isOnAir = if (index.count > 0) {
+            animeDao.findAnimeByEpisodeId(index.episodeId)?.isOnAir == true
+        } else {
+            false
+        }
+        return DanmakuCachePolicy.isExpired(
+            count = index.count,
+            isOnAir = isOnAir,
+            fetchedAt = index.fetchedAt,
+            now = now,
+        )
     }
 
     // ── 缓存治理（P2）────────────────────────────────────────────
@@ -226,32 +299,61 @@ class DanmakuRepository @Inject constructor(
         val episodes = cacheDao.count()
         cacheStore.clearAll()
         cacheDao.deleteAll()
+        lastForceRefreshAt.clear()
         episodes
     }
 
     /**
-     * 按 TTL 清理过期缓存，返回清掉的剧集数。
+     * 启动时清理陈旧缓存：只回收超过 30 天未更新的文件。
      *
-     * 过期判定要在 Kotlin 侧做：空结果缓存 TTL 是 7 天、命中的是 24 小时，
-     * 一条 `fetchedAt < :before` 的 SQL 表达不了这个差异。
+     * 为什么不按 24h/7d 立刻物理删除：保留近期刚过期的文件可在断网或触发 429 限流时
+     * 作为 Stale-While-Error 兜底，避免用户直接看到「无弹幕」。
      */
     suspend fun pruneExpiredCache(): Int = withContext(io) {
         val now = System.currentTimeMillis()
-        val expired = cacheDao.all().filter { isExpired(it, now) }
-        if (expired.isEmpty()) return@withContext 0
+        val stale = cacheDao.all().filter {
+            DanmakuCachePolicy.shouldPrune(it.fetchedAt, now)
+        }
+        if (stale.isEmpty()) return@withContext 0
 
-        cacheStore.deleteAll(expired.map { it.episodeId })
-        for (index in expired) {
+        cacheStore.deleteAll(stale.map { it.episodeId })
+        for (index in stale) {
             cacheDao.delete(index.episodeId)
         }
-        expired.size
+        stale.size
     }
 
-    private companion object {
-        /** 命中缓存 TTL：≥ 24 小时 */
-        const val HIT_TTL_MS = 24L * 60L * 60L * 1000L
-
-        /** 空结果 TTL：7 天 */
-        const val EMPTY_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+    companion object {
+        /** 手动强制刷新单集冷却：60 秒，避免手抖连点打 API。 */
+        const val RELOAD_COOLDOWN_MS = 60_000L
     }
+}
+
+/**
+ * 弹幕缓存 TTL 与物理回收策略（纯函数，可 JVM 单测）。
+ */
+object DanmakuCachePolicy {
+    /** 连载中番剧缓存 TTL：24 小时 */
+    const val ON_AIR_TTL_MS = 24L * 60L * 60L * 1000L
+
+    /** 已完结番剧缓存 TTL：7 天 */
+    const val COMPLETED_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+
+    /** 空结果缓存 TTL：7 天 */
+    const val EMPTY_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+
+    /** 磁盘物理回收窗口：30 天（过期但未满 30 天的文件保留做 Stale 兜底） */
+    const val PRUNE_RETENTION_MS = 30L * 24L * 60L * 60L * 1000L
+
+    fun ttlFor(count: Int, isOnAir: Boolean): Long = when {
+        count == 0 -> EMPTY_TTL_MS
+        isOnAir -> ON_AIR_TTL_MS
+        else -> COMPLETED_TTL_MS
+    }
+
+    fun isExpired(count: Int, isOnAir: Boolean, fetchedAt: Long, now: Long): Boolean =
+        now - fetchedAt > ttlFor(count, isOnAir)
+
+    fun shouldPrune(fetchedAt: Long, now: Long): Boolean =
+        now - fetchedAt > PRUNE_RETENTION_MS
 }

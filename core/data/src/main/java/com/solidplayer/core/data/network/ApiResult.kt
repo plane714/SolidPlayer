@@ -13,12 +13,17 @@ sealed interface ApiResult<out T> {
         val code: Int,
         val message: String,
         val cause: Throwable? = null,
+        /** HTTP 429 或冷却拦截时建议等待的秒数（可选） */
+        val retryAfterSeconds: Long? = null,
     ) : ApiResult<Nothing> {
 
         /** 仅「鉴权失败」需要引导用户回设置页，其余都不打扰用户 */
         val isAuthFailure: Boolean get() = code == CODE_AUTH_FAILED
 
         val isCredentialMissing: Boolean get() = code == CODE_CREDENTIAL_MISSING
+
+        /** 命中弹弹play 429 限流或全局冷却熔断 */
+        val isRateLimited: Boolean get() = code == CODE_RATE_LIMITED
     }
 
     companion object {
@@ -33,6 +38,9 @@ sealed interface ApiResult<out T> {
 
         /** 服务端返回的 errorCode 非 0 */
         const val CODE_SERVER = -1003
+
+        /** HTTP 429 限流或处于全局限流冷却窗口 */
+        const val CODE_RATE_LIMITED = -1004
 
         const val CODE_UNKNOWN = -1099
     }

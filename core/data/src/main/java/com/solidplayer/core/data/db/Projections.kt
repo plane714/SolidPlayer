@@ -18,6 +18,21 @@ data class MediaFileDisplay(
 )
 
 /**
+ * 文件夹详情页列表行投影：文件本体 + 已匹配作品/剧集名 + 本地弹幕缓存条数。
+ *
+ * `cachedDanmakuCount` 三态语义：
+ * - `null`：尚未拉取过弹幕缓存
+ * - `0`：已拉取过且该剧集暂无弹幕
+ * - `> 0`：本地已有对应条数的弹幕缓存
+ */
+data class FolderVideoItem(
+    @Embedded val file: MediaFileEntity,
+    val animeTitle: String? = null,
+    val episodeTitle: String? = null,
+    val cachedDanmakuCount: Int? = null,
+)
+
+/**
  * 媒体库首页的一个「文件夹」（按 `media_file.folderPath` 聚合出来的一行）。
  *
  * `newCount` 是在 SQL 里用 `dateAdded >= :newSince` 数出来的 —— 判定窗口（7 天）

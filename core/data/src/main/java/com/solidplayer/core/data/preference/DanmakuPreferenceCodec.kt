@@ -15,13 +15,13 @@ import kotlin.math.round
  */
 object DanmakuPreferenceCodec {
 
-    /** B 站弹幕默认略带透明（80%），既能看清又能透出画面。 */
+    /** 默认 80% 不透明（与 B 站默认通透感一致）。 */
     const val DEFAULT_ALPHA_PERCENT = 80
     const val DEFAULT_TEXT_SCALE_PERCENT = 100
     const val DEFAULT_SCROLL_SECONDS = 8f
 
-    /** B 站风格黑边默认宽度（dp）。见 [com.solidplayer.core.danmaku.model.DanmakuConfig.strokeWidthDp] 的说明。 */
-    const val DEFAULT_STROKE_DP = 1.6f
+    /** 默认描边宽度（dp）：0.6dp 精致细边 + 柔光投影。见 [com.solidplayer.core.danmaku.model.DanmakuConfig.strokeWidthDp]。 */
+    const val DEFAULT_STROKE_DP = 0.6f
 
     /** 显示区域默认**整屏** —— 老用户装上这个版本，观感与之前完全一致，不会被静默改掉。 */
     const val DEFAULT_DISPLAY_AREA_PERCENT = 100
@@ -40,7 +40,7 @@ object DanmakuPreferenceCodec {
     /**
      * 描边宽度 0 ~ 3dp：0 = 实心，3dp 已经是「字被黑边糊住」的极限。
      *
-     * 默认 1.6dp（B 站风格黑边）—— 白字落在亮背景上时的可读性兜底。
+     * 默认 0.6dp（半透明细边 + 柔光投影）—— 兼顾轻盈通透与亮背景可读性。
      */
     const val MIN_STROKE_DP = 0f
     const val MAX_STROKE_DP = 3f
@@ -115,6 +115,23 @@ object DanmakuPreferenceCodec {
 }
 
 /**
+ * 弹幕自动识别策略。
+ *
+ * - [ON_PLAY]：点开视频且弹幕开关开启时自动识别（默认，与旧版本一致）
+ * - [MANUAL_ONLY]：不发任何自动识别请求，完全由用户在媒体库或播放页手动触发
+ */
+enum class AutoIdentifyMode(val wireValue: String) {
+    ON_PLAY("on_play"),
+    MANUAL_ONLY("manual_only"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): AutoIdentifyMode =
+            entries.firstOrNull { it.wireValue == raw } ?: ON_PLAY
+    }
+}
+
+/**
  * 弹幕样式偏好（全局，落 DataStore；文档 §7.2 —— 只有「每集时轴偏移」才进 DB）。
  *
  * 字段存的是**用户可读的单位**（百分比、秒），换算成渲染参数的活交给 [config]，
@@ -124,7 +141,7 @@ data class DanmakuPreferences(
     val alphaPercent: Int = DanmakuPreferenceCodec.DEFAULT_ALPHA_PERCENT,
     val textScalePercent: Int = DanmakuPreferenceCodec.DEFAULT_TEXT_SCALE_PERCENT,
     val scrollSeconds: Float = DanmakuPreferenceCodec.DEFAULT_SCROLL_SECONDS,
-    /** 描边宽度（dp）；0 = 实心，默认 1.6dp B 站风格黑边 */
+    /** 描边宽度（dp）；0 = 实心，默认 0.6dp 细边 + 柔影 */
     val strokeWidthDp: Float = DanmakuPreferenceCodec.DEFAULT_STROKE_DP,
     /**
      * 弹幕显示区域占画面高度的百分比（**自顶部起算**），100 = 整屏。
@@ -136,6 +153,10 @@ data class DanmakuPreferences(
     val enabled: Boolean = true,
     /** 屏蔽词原文，按行分隔 */
     val blockRulesRaw: String = "",
+    /** 自动识别策略（默认点开视频自动识别，关闭弹幕时不请求） */
+    val autoIdentifyMode: AutoIdentifyMode = AutoIdentifyMode.ON_PLAY,
+    /** 是否智能跳过相机/录屏/社交/短视频的自动识别（默认开启，仍可在列表看到并手动识别） */
+    val skipNonAnimeAutoIdentify: Boolean = true,
 ) {
 
     val config: DanmakuConfig

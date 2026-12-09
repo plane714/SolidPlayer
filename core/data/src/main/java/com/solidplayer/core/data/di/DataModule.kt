@@ -10,6 +10,7 @@ import androidx.room.Room
 import com.solidplayer.core.data.credential.DandanplayCredentialStore
 import com.solidplayer.core.data.db.MIGRATION_1_2
 import com.solidplayer.core.data.db.MIGRATION_2_3
+import com.solidplayer.core.data.db.MIGRATION_3_4
 import com.solidplayer.core.data.db.SolidPlayerDatabase
 import com.solidplayer.core.data.hash.FileHashCalculator
 import com.solidplayer.core.data.network.DandanplayApi
@@ -105,7 +106,8 @@ object DataModule {
         )
             // v2：媒体库自动发现新增的目录 / 入库时间等列
             // v3：NEW 角标的「已看过」标记 lastViewedAt
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            // v4：弹幕识别状态机与负缓存（matchState / matchCheckedAt）
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
 
     @Provides

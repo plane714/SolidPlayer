@@ -122,6 +122,18 @@ class LibraryIdentifyCoordinator @Inject constructor(
 
             is ApiResult.Success -> {
                 val summary = result.data
+                val details = buildList {
+                    add("成功 ${summary.matched}")
+                    if (summary.reusedLocal > 0) add("本地复用 ${summary.reusedLocal}")
+                    add("未匹配 ${summary.failed}")
+                    if (summary.skipped > 0) {
+                        if (summary.skippedNonAnime > 0) {
+                            add("跳过 ${summary.skipped}（含非影视 ${summary.skippedNonAnime}）")
+                        } else {
+                            add("跳过 ${summary.skipped}")
+                        }
+                    }
+                }.joinToString("，")
                 _progress.update {
                     it.copy(
                         running = false,
@@ -131,8 +143,7 @@ class LibraryIdentifyCoordinator @Inject constructor(
                         failed = summary.failed,
                         skipped = summary.skipped,
                         failedIds = summary.failedIds,
-                        message = "识别完成：成功 ${summary.matched}，" +
-                            "未匹配 ${summary.failed}，跳过 ${summary.skipped}",
+                        message = "识别完成：$details",
                     )
                 }
             }
@@ -142,6 +153,7 @@ class LibraryIdentifyCoordinator @Inject constructor(
     private fun describe(failure: ApiResult.Failure): String = when {
         failure.isCredentialMissing -> "尚未配置弹弹play 凭据，请先前往设置填写 AppId / AppSecret"
         failure.isAuthFailure -> "AppId 或 AppSecret 有误，请前往设置重新填写"
+        failure.isRateLimited -> failure.message
         else -> "识别中断：${failure.message}"
     }
 }

@@ -72,11 +72,11 @@ class DanmakuPreferenceCodecTest {
     // ── 描边宽度 ──────────────────────────────────────────────────
 
     @Test
-    fun `默认带一点描边而不是实心`() {
+    fun `默认带细描边而不是实心`() {
         // 回归点：默认值一旦退回 0，白字落在亮背景上就糊成一片
-        assertEquals(1.6f, DanmakuPreferenceCodec.DEFAULT_STROKE_DP, 1e-6f)
-        assertEquals(1.6f, configOf().strokeWidthDp, 1e-6f)
-        assertEquals(1.6f, DanmakuPreferences().config.strokeWidthDp, 1e-6f)
+        assertEquals(0.6f, DanmakuPreferenceCodec.DEFAULT_STROKE_DP, 1e-6f)
+        assertEquals(0.6f, configOf().strokeWidthDp, 1e-6f)
+        assertEquals(0.6f, DanmakuPreferences().config.strokeWidthDp, 1e-6f)
     }
 
     @Test
@@ -185,9 +185,20 @@ class DanmakuPreferenceCodecTest {
         assertEquals(0.8f, prefs.config.alpha, 1e-6f)
         assertEquals(1f, prefs.config.textScale, 1e-6f)
         assertEquals(8f, prefs.config.scrollDurationSeconds, 1e-6f)
-        assertTrue(prefs.config.strokeWidthDp > 0f)
+        assertEquals(0.6f, prefs.config.strokeWidthDp, 1e-6f)
         assertTrue(prefs.config.enabled)
         assertTrue(prefs.blockRules.isEmpty())
+        assertEquals(AutoIdentifyMode.ON_PLAY, prefs.autoIdentifyMode)
+        assertTrue(prefs.skipNonAnimeAutoIdentify)
+    }
+
+    @Test
+    fun `AutoIdentifyMode 解析正常值与未知值回落到 ON_PLAY`() {
+        assertEquals(AutoIdentifyMode.ON_PLAY, AutoIdentifyMode.fromWire("on_play"))
+        assertEquals(AutoIdentifyMode.MANUAL_ONLY, AutoIdentifyMode.fromWire("manual_only"))
+        assertEquals(AutoIdentifyMode.ON_PLAY, AutoIdentifyMode.fromWire(null))
+        assertEquals(AutoIdentifyMode.ON_PLAY, AutoIdentifyMode.fromWire(""))
+        assertEquals(AutoIdentifyMode.ON_PLAY, AutoIdentifyMode.fromWire("unknown"))
     }
 
     private fun configOf(

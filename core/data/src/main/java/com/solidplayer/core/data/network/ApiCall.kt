@@ -8,15 +8,33 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 
 /**
- * 统一异常映射 + 退避重试（文档 §10 / §11）。
+ * 统一异常映射 + 退避重试 + 全局限流熔断（文档 §10 / §11）。
  *
  * - 传输层异常（[MissingCredentialException] / [IOException] / [HttpException]）在这里收敛成 [ApiResult.Failure]
  * - `errorCode != 0` 的业务错误由 [asApiResult] 处理
  * - **`CancellationException` 必须原样抛出**，否则协程取消会被吞掉
- * - 429 / 5xx / 读超时会按 [RetryPolicy] 退避重试（P2），其余失败立即返回
+ * - 5xx / 读超时会按 [RetryPolicy] 退避重试，429 触发 [DandanplayRateLimiter] 冷却而不盲目重试
  */
-suspend inline fun <T> safeApiCall(crossinline block: suspend () -> T): ApiResult<T> =
-    executeWithRetry { block() }
+suspend inline fun <T> safeApiCall(
+    rateLimiter: DandanplayRateLimiter? = null,
+    crossinline block: suspend () -> T,
+): ApiResult<T> {
+    rateLimiter?.checkAvailable()?.let { return it }
+    val result = executeWithRetry { block() }
+    if (rateLimiter != null) {
+        when (result) {
+            is ApiResult.Success -> rateLimiter.onSuccess()
+            is ApiResult.Failure -> if (result.isRateLimited) {
+                val waitSec = rateLimiter.onRateLimited(result.retryAfterSeconds)
+                return result.copy(
+                    message = "弹弹play 请求过于频繁，请 ${waitSec} 秒后再试",
+                    retryAfterSeconds = waitSec,
+                )
+            }
+        }
+    }
+    return result
+}
 
 /**
  * 带退避重试的执行。
@@ -59,11 +77,26 @@ internal fun toFailure(e: Throwable): ApiResult.Failure = when (e) {
     is IOException ->
         ApiResult.Failure(ApiResult.CODE_NETWORK, e.message ?: "网络不可达", e)
 
-    is HttpException -> {
-        val authFailed = e.code() == 401 || e.code() == 403
-        ApiResult.Failure(
-            code = if (authFailed) ApiResult.CODE_AUTH_FAILED else ApiResult.CODE_NETWORK,
-            message = if (authFailed) "AppId 或 AppSecret 有误" else "服务端返回 ${e.code()}",
+    is HttpException -> when (e.code()) {
+        401, 403 -> ApiResult.Failure(
+            code = ApiResult.CODE_AUTH_FAILED,
+            message = "AppId 或 AppSecret 有误",
+            cause = e,
+        )
+
+        429 -> {
+            val retryAfter = e.response()?.headers()?.get("Retry-After")?.trim()?.toLongOrNull()
+            ApiResult.Failure(
+                code = ApiResult.CODE_RATE_LIMITED,
+                message = "弹弹play 请求过于频繁，请稍后再试",
+                cause = e,
+                retryAfterSeconds = retryAfter,
+            )
+        }
+
+        else -> ApiResult.Failure(
+            code = ApiResult.CODE_NETWORK,
+            message = "服务端返回 ${e.code()}",
             cause = e,
         )
     }

@@ -33,8 +33,8 @@ class RetryPolicyTest {
     // ── 状态码判定 ────────────────────────────────────────────────
 
     @Test
-    fun `429 与 5xx 可重试`() {
-        assertTrue(RetryPolicy.isRetryableHttpStatus(429))
+    fun `5xx 可重试而 429 交由全局限流冷却器不再盲目重试`() {
+        assertFalse(RetryPolicy.isRetryableHttpStatus(429))
         assertTrue(RetryPolicy.isRetryableHttpStatus(500))
         assertTrue(RetryPolicy.isRetryableHttpStatus(503))
         assertTrue(RetryPolicy.isRetryableHttpStatus(599))

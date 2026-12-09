@@ -31,6 +31,29 @@ interface MediaFileDao {
     @Query("SELECT * FROM media_file WHERE fileHash = :hash LIMIT 1")
     suspend fun findByHash(hash: String): MediaFileEntity?
 
+    /** 本地同哈希复用：查找同 hash 且已绑定有效 episodeId 的记录，避免重复打 API。 */
+    @Query(
+        """
+        SELECT * FROM media_file
+        WHERE fileHash = :hash AND episodeId IS NOT NULL
+        ORDER BY CASE WHEN matchType = 'manual' THEN 0 ELSE 1 END, updatedAt DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findMatchedByHash(hash: String): MediaFileEntity?
+
+    /** 本地同哈希负缓存复用：查找同 hash 且在冷却期内确认无匹配的记录。 */
+    @Query(
+        """
+        SELECT * FROM media_file
+        WHERE fileHash = :hash AND episodeId IS NULL
+          AND matchState = 'not_found' AND matchCheckedAt >= :since
+        ORDER BY matchCheckedAt DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findRecentNotFoundByHash(hash: String, since: Long): MediaFileEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(entity: MediaFileEntity): Long
 
@@ -38,6 +61,9 @@ interface MediaFileDao {
      * 仅刷新扫描得到的文件元信息。
      * **刻意不动 `fileHash` / `durationMs` / `episodeId`** —— 那几项要么有成本、
      * 要么是持久化的识别结果（约束 B），不能被一次重扫抹掉。
+     *
+     * 如果文件改名或体积/修改时间变化，且原本处于未匹配的负状态（`not_found`/`ambiguous`/`skipped_auto`），
+     * 自动重置回 `pending`，让它重新获得识别机会。
      */
     @Query(
         """
@@ -46,6 +72,20 @@ interface MediaFileDao {
             relativePath = :relativePath,
             sizeBytes = :sizeBytes,
             lastModified = :lastModified,
+            matchState = CASE
+                WHEN episodeId IS NULL
+                     AND matchState IN ('not_found', 'ambiguous', 'skipped_auto')
+                     AND (displayName != :displayName OR sizeBytes != :sizeBytes OR lastModified != :lastModified)
+                THEN 'pending'
+                ELSE matchState
+            END,
+            matchCheckedAt = CASE
+                WHEN episodeId IS NULL
+                     AND matchState IN ('not_found', 'ambiguous', 'skipped_auto')
+                     AND (displayName != :displayName OR sizeBytes != :sizeBytes OR lastModified != :lastModified)
+                THEN 0
+                ELSE matchCheckedAt
+            END,
             updatedAt = :now
         WHERE uri = :uri
         """,
@@ -96,6 +136,8 @@ interface MediaFileDao {
             episodeId = :episodeId,
             matchType = :matchType,
             confidence = :confidence,
+            matchState = 'matched',
+            matchCheckedAt = :now,
             updatedAt = :now
         WHERE id = :id AND matchType != 'manual'
         """,
@@ -109,7 +151,7 @@ interface MediaFileDao {
         now: Long,
     ): Int
 
-    /** 用户在播放页手动指定集数：matchType 置为 manual，此后不再被自动识别覆盖。 */
+    /** 用户在播放页或媒体库手动指定集数：matchType 置为 manual，此后不再被自动识别覆盖。 */
     @Query(
         """
         UPDATE media_file SET
@@ -117,11 +159,61 @@ interface MediaFileDao {
             episodeId = :episodeId,
             matchType = 'manual',
             confidence = 1.0,
+            matchState = 'matched',
+            matchCheckedAt = :now,
             updatedAt = :now
         WHERE id = :id
         """,
     )
     suspend fun bindManually(id: Long, animeId: Long?, episodeId: Long, now: Long)
+
+    /**
+     * 更新未绑定文件的识别状态（`not_found` / `ambiguous` / `skipped_auto` / `pending`）。
+     * 刻意限定 `episodeId IS NULL AND matchType != 'manual'`，绝不误伤已绑定行。
+     */
+    @Query(
+        """
+        UPDATE media_file SET
+            matchState = :matchState,
+            matchCheckedAt = :checkedAt,
+            updatedAt = :now
+        WHERE id = :id AND episodeId IS NULL AND matchType != 'manual'
+        """,
+    )
+    suspend fun updateMatchState(
+        id: Long,
+        matchState: String,
+        checkedAt: Long,
+        now: Long,
+    ): Int
+
+    /** 用户手动标记「无弹幕 / 不再自动识别」，或恢复为 `pending`。 */
+    @Query(
+        """
+        UPDATE media_file SET
+            matchState = :matchState,
+            matchCheckedAt = 0,
+            updatedAt = :now
+        WHERE id = :id AND episodeId IS NULL
+        """,
+    )
+    suspend fun setUserMatchState(id: Long, matchState: String, now: Long): Int
+
+    /** 清空 `not_found` 负缓存记忆，让它们重新回到 `pending`。 */
+    @Query(
+        """
+        UPDATE media_file SET
+            matchState = 'pending',
+            matchCheckedAt = 0,
+            updatedAt = :now
+        WHERE episodeId IS NULL AND matchState = 'not_found'
+        """,
+    )
+    suspend fun clearNotFoundStates(now: Long): Int
+
+    /** 当前处于 `not_found` 负缓存状态的文件数（设置页展示用）。 */
+    @Query("SELECT COUNT(*) FROM media_file WHERE episodeId IS NULL AND matchState = 'not_found'")
+    suspend fun countNotFound(): Int
 
     @Query("DELETE FROM media_file WHERE id = :id")
     suspend fun delete(id: Long)
@@ -173,22 +265,31 @@ interface MediaFileDao {
     suspend fun siblingsOf(animeId: Long): List<MediaFileDisplay>
 
     /**
-     * 待识别的文件（批量识别的输入）。
+     * 待自动识别的文件（批量识别的输入）。
      *
-     * `episodeId IS NULL` 覆盖「从没识别」和「识别失败」两种情况；
-     * `matchType != 'manual'` 把手动绑定的排除在外 —— 那是用户明确指定的，自动识别不得碰。
+     * 只捞取真正需要联网查询的记录：
+     * - `pending`：从未尝试或文件变动后重置
+     * - `not_found` 且已过冷却期（`matchCheckedAt < :notFoundExpiredBefore`）
+     *
+     * 显式排除已绑定、`manual`、`ambiguous`、`skipped_auto`、`ignored` 以及仍在冷却期内的 `not_found`，
+     * 避免反复把确认无结果或非影视视频提交给弹弹play。
      */
     @Query(
         """
         SELECT * FROM media_file
-        WHERE episodeId IS NULL AND matchType != 'manual'
+        WHERE episodeId IS NULL
+          AND matchType != 'manual'
+          AND (
+              matchState = 'pending'
+              OR (matchState = 'not_found' AND matchCheckedAt < :notFoundExpiredBefore)
+          )
         ORDER BY relativePath ASC, displayName ASC
         """,
     )
-    suspend fun findUnmatched(): List<MediaFileEntity>
+    suspend fun findUnmatched(notFoundExpiredBefore: Long): List<MediaFileEntity>
 
     /**
-     * 「重新识别」：清空所有**自动**识别结果，`manual` 的保留（文档 §7.2）。
+     * 「重新识别」：清空所有**自动**识别结果与负缓存状态，`manual` 与用户主动 `ignored` 保留（文档 §7.2）。
      *
      * @return 受影响行数
      */
@@ -199,8 +300,10 @@ interface MediaFileDao {
             episodeId = NULL,
             matchType = 'none',
             confidence = 0,
+            matchState = 'pending',
+            matchCheckedAt = 0,
             updatedAt = :now
-        WHERE matchType != 'manual'
+        WHERE matchType != 'manual' AND matchState != 'ignored'
         """,
     )
     suspend fun clearAutoMatches(now: Long): Int
@@ -257,6 +360,46 @@ interface MediaFileDao {
     fun observeFolderVideos(folderPath: String): Flow<List<MediaFileEntity>>
 
     /**
+     * 某个目录下的视频及弹幕匹配/缓存状态（文件夹详情页展示行内状态角标用）。
+     * 一次 `LEFT JOIN` 取全，避免逐行回查数据库。
+     */
+    @Query(
+        """
+        SELECT mf.*,
+               a.title        AS animeTitle,
+               e.episodeTitle AS episodeTitle,
+               dc.count       AS cachedDanmakuCount
+        FROM media_file mf
+        LEFT JOIN anime         a  ON a.animeId    = mf.animeId
+        LEFT JOIN episode       e  ON e.episodeId  = mf.episodeId
+        LEFT JOIN danmaku_cache dc ON dc.episodeId = mf.episodeId
+        WHERE mf.folderPath = :folderPath
+        ORDER BY mf.displayName COLLATE NOCASE ASC
+        """,
+    )
+    fun observeFolderVideoItems(folderPath: String): Flow<List<FolderVideoItem>>
+
+    /**
+     * 全库已发现视频及作品/剧集信息（供首页文件搜索按需订阅）。
+     * `WHERE mf.folderPath IS NOT NULL` 与 [observeFolderSummaries] 口径一致，排除 v1 SAF 旧行。
+     */
+    @Query(
+        """
+        SELECT mf.*,
+               a.title        AS animeTitle,
+               e.episodeTitle AS episodeTitle,
+               dc.count       AS cachedDanmakuCount
+        FROM media_file mf
+        LEFT JOIN anime         a  ON a.animeId    = mf.animeId
+        LEFT JOIN episode       e  ON e.episodeId  = mf.episodeId
+        LEFT JOIN danmaku_cache dc ON dc.episodeId = mf.episodeId
+        WHERE mf.folderPath IS NOT NULL
+        ORDER BY mf.displayName COLLATE NOCASE ASC
+        """,
+    )
+    fun observeAllVideoItems(): Flow<List<FolderVideoItem>>
+
+    /**
      * 刷新一次「自动发现」扫到的元信息。
      *
      * 两个 `CASE WHEN` 是刻意的防御：
@@ -278,6 +421,20 @@ interface MediaFileDao {
             durationMs      = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
             source          = :source,
             lastSeenAt      = :lastSeenAt,
+            matchState      = CASE
+                WHEN episodeId IS NULL
+                     AND matchState IN ('not_found', 'ambiguous', 'skipped_auto')
+                     AND (displayName != :displayName OR sizeBytes != :sizeBytes OR lastModified != :lastModified)
+                THEN 'pending'
+                ELSE matchState
+            END,
+            matchCheckedAt  = CASE
+                WHEN episodeId IS NULL
+                     AND matchState IN ('not_found', 'ambiguous', 'skipped_auto')
+                     AND (displayName != :displayName OR sizeBytes != :sizeBytes OR lastModified != :lastModified)
+                THEN 0
+                ELSE matchCheckedAt
+            END,
             updatedAt       = :now
         WHERE uri = :uri
         """,
@@ -380,6 +537,20 @@ interface AnimeDao {
 
     @Query("SELECT * FROM episode WHERE episodeId = :episodeId LIMIT 1")
     suspend fun findEpisode(episodeId: Long): EpisodeEntity?
+
+    @Query("SELECT * FROM anime WHERE animeId = :animeId LIMIT 1")
+    suspend fun findAnime(animeId: Long): AnimeEntity?
+
+    /** 通过 episodeId 反查所属作品（用于判断连载中/完结，决定弹幕缓存 TTL）。 */
+    @Query(
+        """
+        SELECT a.* FROM anime a
+        INNER JOIN episode e ON e.animeId = a.animeId
+        WHERE e.episodeId = :episodeId
+        LIMIT 1
+        """,
+    )
+    suspend fun findAnimeByEpisodeId(episodeId: Long): AnimeEntity?
 
     @Query("DELETE FROM anime WHERE animeId = :animeId")
     suspend fun deleteAnime(animeId: Long)
