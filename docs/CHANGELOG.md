@@ -7,6 +7,18 @@
 
 ---
 
+## 0.5.26（versionCode 37）· 2026-12-09
+
+### 修复与变更
+
+- **重构两阶段悬浮小窗预测性返回并统一全应用页面转场**：
+  - 新增纯计算模块 `NavTransitionMath.kt`，并重构 `AppNav.kt`（保留 `NavHostController`、`ComposeNavigator` 与 `LocalOwnersProvider` 完整生命周期/状态恢复能力），由 `PredictiveBackHandler` 直接驱动严格两阶段转场，彻底消除 `NavHost` 单阶段 `SeekableTransitionState` 带来的拖动淡出与松手动画混杂跳变。
+  - **阶段一（侧滑不放）**：普通路由跟手缩至 `0.89f`、四边脱离屏边并显现 `32.dp` 大圆角 + `18.dp` 阴影 + `outlineVariant` 细描边，支持 `touchY` 阻尼纵向浮动（`±14.dp`），**全程保持 `alpha = 1f` 实体不虚化**；底层页保持全屏并叠 `0.20f` 柔和暗幕。
+  - **阶段二（松手提交 / 取消回弹）**：提交从当前小窗姿态零跳帧续接缩出淡出并褪去暗幕；取消平滑弹回全屏直角；点击返回与前进导航统一采用同源小窗收起与轻快卡片浮入。
+  - 播放页（`Routes.PLAYER`）全程保持无过冲纯横向位移，守住 `SurfaceView` 不穿透不变量；`PredictiveBackPolicyTest` 扩充至 6 例，并同步更新 `DESIGN_SPEC.md` 与 `ARCHITECTURE.md`。
+
+---
+
 ## 0.5.25（versionCode 36）· 2026-12-09
 
 ### 变更
