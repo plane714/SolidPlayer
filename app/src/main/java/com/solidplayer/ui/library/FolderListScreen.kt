@@ -1,8 +1,12 @@
 package com.solidplayer.ui.library
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -20,23 +24,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,18 +54,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -64,7 +75,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -78,11 +94,12 @@ import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAll
@@ -92,11 +109,20 @@ import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solidplayer.R
+import com.solidplayer.core.data.db.FolderVideoItem
+import com.solidplayer.core.data.db.isNew
+import com.solidplayer.core.data.repository.VideoLibraryRepository
+import com.solidplayer.ui.common.EmptyStateView
+import com.solidplayer.ui.common.ExpressiveBannerCard
+import com.solidplayer.ui.common.VideoThumbnail
+import com.solidplayer.ui.theme.ExpressiveTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 /**
- * 媒体库首页（图一）：自动发现的全机「含视频的文件夹」。
+ * 媒体库首页（图一）：自动发现的全机「含视频的文件夹」，顶部固定显示 Solidplayer，
+ * 右上角提供文件搜索与设置直达入口，手动扫描由下拉刷新驱动。
  *
  * 列表项只有三层节点（图标 / 两行文字 / 角标），刻意不用 Material3 的 `ListItem`——
  * 一次全机扫描出来的文件夹动辄上百个，每行多几个节点的代价会直接落在滑动帧率上。
@@ -106,19 +132,28 @@ import kotlinx.coroutines.isActive
  * （原地松手不改顺序、还是弹那个菜单）。偏好存在 DataStore 里（见 `PinnedFolderStore`），
  * **顺序**与**图钉**是两个独立的 key：拖拽只改顺序、永远不会让图钉出现或消失，
  * 想置顶只能走长按菜单 —— 这是「拖一下就被置顶」那条毛病的根治法。
+ *
+ * 拖拽受「置顶区块」约束：**置顶行不可拖动**（长按只弹「取消置顶」菜单），
+ * 非置顶行也**拖不进**置顶区 —— 到区块下沿就停（见 `FolderReorderState.minIndex/maxIndex`）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderListScreen(
     onOpenFolder: (String) -> Unit,
+    onOpenPlayer: (Long) -> Unit,
     onOpenSettings: () -> Unit,
     viewModel: FolderListViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var menuExpanded by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val reorder = remember { FolderReorderState() }
+    val motion = ExpressiveTheme.motion
+    val newSince = remember { System.currentTimeMillis() - VideoLibraryRepository.NEW_WINDOW_MS }
+
+    BackHandler(enabled = state.searchActive) {
+        viewModel.closeSearch()
+    }
 
     // 拖拽期间渲染这一份本地顺序（VM 的那份要等落盘 + Flow 回环，先落盘再改会闪一下）
     val displayed = reorder.order ?: state.folders
@@ -146,6 +181,9 @@ fun FolderListScreen(
     //
     // 方向不能反：手指贴**上**边缘想把它送到更前面 → 内容要往回滚（dy 为负，露出上面的项），
     // 被拖行才会继续越过邻居。滚出来的实际距离交给 `shift()` 校正（见 FolderReorderState）。
+    //
+    // 滚动许可用**拖拽边界**（minIndex/maxIndex）而不是列表两端：行已经贴着置顶区块下沿时
+    // 还继续往上滚，滚出来的补偿会被 settle() 的钳制整个吃掉，行就跳一下。
     val density = LocalDensity.current
     LaunchedEffect(reorder.active) {
         if (!reorder.active) return@LaunchedEffect
@@ -153,15 +191,15 @@ fun FolderListScreen(
         val maxStep = with(density) { 16.dp.toPx() }
         while (isActive) {
             withFrameNanos { }
-            val order = reorder.order ?: break
+            reorder.order ?: break
             val layout = listState.layoutInfo
             val info = layout.visibleItemsInfo.firstOrNull { it.index == reorder.index } ?: continue
             val finger = info.offset + reorder.localY
             val dy = when {
-                finger < layout.viewportStartOffset + zone && reorder.index > 0 ->
+                finger < layout.viewportStartOffset + zone && reorder.index > reorder.minIndex ->
                     -maxStep * ((layout.viewportStartOffset + zone - finger) / zone).coerceIn(0f, 1f)
 
-                finger > layout.viewportEndOffset - zone && reorder.index < order.lastIndex ->
+                finger > layout.viewportEndOffset - zone && reorder.index < reorder.maxIndex ->
                     maxStep * ((finger - layout.viewportEndOffset + zone) / zone).coerceIn(0f, 1f)
 
                 else -> 0f
@@ -171,6 +209,7 @@ fun FolderListScreen(
     }
 
     val openFolder: (String) -> Unit = remember(onOpenFolder) { { onOpenFolder(it) } }
+    val openPlayer: (Long) -> Unit = remember(onOpenPlayer) { { onOpenPlayer(it) } }
     val togglePin: (String) -> Unit = remember(viewModel) { { viewModel.togglePin(it) } }
     val commitDrop: (ReorderDrop) -> Unit = remember(viewModel) {
         { drop -> viewModel.commitReorder(drop) }
@@ -185,161 +224,152 @@ fun FolderListScreen(
         { index, grabY, rowHeight -> reorder.begin(latestDisplayed.value, index, grabY, rowHeight) }
     }
 
-    // 顶栏随列表滚动折叠：停在顶部时是展开态（标题更大），往下滚就收成普通高度，
-    // 回到顶部再展开。列表不够长（滚不动）时它一直是展开态。
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    // 顶栏固定高度（64dp 标准单行顶栏），上下滚动绝不折叠 Solidplayer；
+    // pinnedScrollBehavior 仅在内容滚到顶栏下方时柔和切换表面色调，不消费滚动距离、不影响下拉刷新。
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            MediumTopAppBar(
-                title = { Text(stringResource(R.string.library_title)) },
-                actions = {
-                    IconButton(onClick = viewModel::refresh, enabled = !state.busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.common_rescan))
-                    }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_cd_more))
-                        }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_menu_identify_all)) },
-                                enabled = !state.busy && state.totalVideos > 0,
-                                onClick = {
-                                    menuExpanded = false
-                                    viewModel.identifyAll()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.library_menu_reidentify_all)) },
-                                enabled = !state.busy && state.totalVideos > 0,
-                                onClick = {
-                                    menuExpanded = false
-                                    viewModel.reidentifyAll()
-                                },
-                            )
-                            if (state.identify.canRetryFailed) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            pluralStringResource(
-                                                R.plurals.library_menu_retry_failed,
-                                                state.identify.failedIds.size,
-                                                state.identify.failedIds.size,
-                                            ),
-                                        )
-                                    },
-                                    enabled = !state.busy,
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.retryFailed()
-                                    },
-                                )
-                            }
-                            if (state.identify.running) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.library_menu_cancel_identify)) },
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.cancelIdentify()
-                                    },
-                                )
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.common_settings)) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenSettings()
-                                },
-                            )
-                        }
-                    }
+            AnimatedContent(
+                targetState = state.searchActive,
+                transitionSpec = {
+                    fadeIn(animationSpec = motion.fastEffectsSpec()) togetherWith
+                        fadeOut(animationSpec = motion.fastEffectsSpec())
                 },
-                scrollBehavior = scrollBehavior,
-            )
+                label = "LibraryTopBarTransition",
+            ) { searching ->
+                if (searching) {
+                    LibrarySearchTopBar(
+                        query = state.searchQuery,
+                        onQueryChange = viewModel::onSearchQueryChange,
+                        onClose = viewModel::closeSearch,
+                        scrollBehavior = scrollBehavior,
+                    )
+                } else {
+                    TopAppBar(
+                        expandedHeight = TopAppBarDefaults.TopAppBarExpandedHeight,
+                        title = {
+                            Text(
+                                text = stringResource(R.string.library_title),
+                                style = ExpressiveTheme.typography.headlineSmallEmphasized,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        actions = {
+                            IconButton(onClick = viewModel::openSearch) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = stringResource(R.string.common_search),
+                                )
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = stringResource(R.string.common_settings),
+                                )
+                            }
+                        },
+                        scrollBehavior = scrollBehavior,
+                    )
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        // 下拉刷新同样走「重扫全机」。顶栏那个刷新按钮保留：它是显式入口，
-        // 下拉是顺手，两者共用同一份 `refresh()`（仓库侧已串行化，不会并发扫两遍）。
-        //
-        // 扫描中的进度提示交给下拉指示器（`isRefreshing` 绑的就是 `state.scanning`，
-        // 从顶栏按钮触发时它一样会转），线性条只留给「识别」——否则两个进度会叠在一起。
-        PullToRefreshBox(
-            isRefreshing = state.scanning,
-            onRefresh = viewModel::refresh,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (!state.credentialsConfigured) {
-                    CredentialBanner(onClick = onOpenSettings)
-                }
-                if (state.degraded) {
-                    DegradedBanner()
-                }
+        if (state.searchActive) {
+            LibrarySearchContent(
+                query = state.searchQuery,
+                results = state.searchResults,
+                totalVideos = state.totalVideos,
+                newSince = newSince,
+                onPlay = openPlayer,
+                onOpenFolder = openFolder,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            )
+        } else {
+            // 下拉刷新负责手动重扫全机视频；扫描中的进度提示由下拉指示器承接，
+            // 线性条只留给「识别」，避免两个进度叠加。
+            PullToRefreshBox(
+                isRefreshing = state.scanning,
+                onRefresh = viewModel::refresh,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!state.credentialsConfigured) {
+                        CredentialBanner(onClick = onOpenSettings)
+                    }
+                    if (state.rateLimitUntilMs > 0L) {
+                        RateLimitBanner(untilMs = state.rateLimitUntilMs)
+                    }
+                    if (state.degraded) {
+                        DegradedBanner()
+                    }
 
-                if (state.identify.running) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+                    if (state.identify.running) {
+                        IdentifyProgressStrip(
+                            progress = state.identify,
+                            onCancel = viewModel::cancelIdentify,
+                        )
+                    }
 
-                if (displayed.isNotEmpty()) {
-                    SummaryBar(
-                        folders = displayed.size,
-                        videos = state.totalVideos,
-                        newCount = state.totalNew,
-                    )
-                }
+                    if (displayed.isNotEmpty()) {
+                        SummaryBar(
+                            folders = displayed.size,
+                            videos = state.totalVideos,
+                            newCount = state.totalNew,
+                        )
+                    }
 
-                // 空态也放进 LazyColumn：下拉刷新靠嵌套滚动驱动，
-                // 整块不可滚动时「一个文件夹都没扫到」这种最该刷新的状态反而拉不动
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    if (displayed.isEmpty()) {
-                        item(contentType = CONTENT_EMPTY) {
-                            EmptyHint(
-                                scanning = state.scanning,
-                                onRescan = viewModel::refresh,
-                                modifier = Modifier.fillParentMaxSize(),
-                            )
-                        }
-                    } else {
-                        itemsIndexed(
-                            items = displayed,
-                            key = { _, entry -> entry.folder.folderPath },
-                            contentType = { _, _ -> CONTENT_FOLDER },
-                        ) { index, entry ->
-                            val dragging = reorder.draggedKey == entry.folder.folderPath
-                            FolderRow(
-                                entry = entry,
-                                index = index,
-                                reorder = reorder,
-                                onBegin = beginDrag,
-                                // 换位动画挂在 item 根上（`animateItem` 是 LazyItemScope 的扩展，
-                                // 只有这个 lambda 里拿得到）。进出场淡入淡出关掉：这两页本来就是
-                                // 整屏一次出现，淡入看起来像「加载慢」。
-                                //
-                                // **被拖的那一行必须把换位动画关掉**：它的位置是「布局位移 +
-                                // graphicsLayer 跟手位移」拼出来的，动画再插一杠子（布局慢慢挪、
-                                // 跟手位移按最终位置算）就会和手指对不上 —— 表现为行自己飘。
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = null,
-                                    placementSpec = if (dragging) {
-                                        null
-                                    } else {
-                                        spring(stiffness = Spring.StiffnessMediumLow)
-                                    },
-                                    fadeOutSpec = null,
-                                ),
-                                onOpen = openFolder,
-                                onTogglePin = togglePin,
-                                onDrop = commitDrop,
-                            )
+                    // 空态也放进 LazyColumn：下拉刷新靠嵌套滚动驱动，
+                    // 整块不可滚动时「一个文件夹都没扫到」这种最该刷新的状态反而拉不动
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        if (displayed.isEmpty()) {
+                            item(contentType = CONTENT_EMPTY) {
+                                EmptyHint(
+                                    scanning = state.scanning,
+                                    onRescan = viewModel::refresh,
+                                    modifier = Modifier.fillParentMaxSize(),
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = displayed,
+                                key = { _, entry -> entry.folder.folderPath },
+                                contentType = { _, _ -> CONTENT_FOLDER },
+                            ) { index, entry ->
+                                val dragging = reorder.draggedKey == entry.folder.folderPath
+                                FolderRow(
+                                    entry = entry,
+                                    index = index,
+                                    reorder = reorder,
+                                    onBegin = beginDrag,
+                                    // 换位动画挂在 item 根上（`animateItem` 是 LazyItemScope 的扩展，
+                                    // 只有这个 lambda 里拿得到）。进出场淡入淡出关掉：这两页本来就是
+                                    // 整屏一次出现，淡入看起来像「加载慢」。
+                                    //
+                                    // **被拖的那一行必须把换位动画关掉**：它的位置是「布局位移 +
+                                    // graphicsLayer 跟手位移」拼出来的，动画再插一杠子（布局慢慢挪、
+                                    // 跟手位移按最终位置算）就会和手指对不上 —— 表现为行自己飘。
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = null,
+                                        placementSpec = if (dragging) {
+                                            null
+                                        } else {
+                                            motion.defaultSpatialSpec()
+                                        },
+                                        fadeOutSpec = null,
+                                    ),
+                                    onOpen = openFolder,
+                                    onTogglePin = togglePin,
+                                    onDrop = commitDrop,
+                                )
+                            }
                         }
                     }
                 }
@@ -352,6 +382,258 @@ private const val CONTENT_FOLDER = "video-folder"
 
 /** 空态那一项：与文件夹行分槽位，避免复用池把整块空态当成列表行复用 */
 private const val CONTENT_EMPTY = "folder-empty"
+
+private const val CONTENT_SEARCH_VIDEO = "search-video"
+private val SEARCH_THUMB_WIDTH = 124.dp
+private val SEARCH_THUMB_HEIGHT = 70.dp
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibrarySearchTopBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    Column {
+        TopAppBar(
+            expandedHeight = TopAppBarDefaults.TopAppBarExpandedHeight,
+            navigationIcon = {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.common_cd_back),
+                    )
+                }
+            },
+            title = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.library_search_placeholder),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { keyboardController?.hide() },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                    )
+                }
+            },
+            actions = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.library_search_cd_clear),
+                        )
+                    }
+                }
+            },
+            scrollBehavior = scrollBehavior,
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun LibrarySearchContent(
+    query: String,
+    results: List<FolderVideoItem>,
+    totalVideos: Int,
+    newSince: Long,
+    onPlay: (Long) -> Unit,
+    onOpenFolder: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val trimmed = query.trim()
+    when {
+        trimmed.isEmpty() -> {
+            EmptyStateView(
+                icon = Icons.Filled.Search,
+                title = stringResource(R.string.library_search_idle_title),
+                subtitle = if (totalVideos > 0) {
+                    pluralStringResource(R.plurals.library_search_idle_subtitle_count, totalVideos, totalVideos)
+                } else {
+                    stringResource(R.string.library_search_idle_subtitle_empty)
+                },
+                modifier = modifier,
+            )
+        }
+
+        results.isEmpty() -> {
+            EmptyStateView(
+                icon = Icons.Filled.SearchOff,
+                title = stringResource(R.string.library_search_empty_title),
+                subtitle = stringResource(R.string.library_search_empty_subtitle),
+                modifier = modifier,
+            )
+        }
+
+        else -> {
+            Column(modifier = modifier) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = ExpressiveTheme.shapes.full,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) {
+                        Text(
+                            text = pluralStringResource(
+                                R.plurals.library_search_result_count,
+                                results.size,
+                                results.size,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(
+                        items = results,
+                        key = { it.file.id },
+                        contentType = { CONTENT_SEARCH_VIDEO },
+                    ) { item ->
+                        SearchVideoRow(
+                            item = item,
+                            isNew = item.file.isNew(newSince),
+                            onPlay = onPlay,
+                            onOpenFolder = onOpenFolder,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchVideoRow(
+    item: FolderVideoItem,
+    isNew: Boolean,
+    onPlay: (Long) -> Unit,
+    onOpenFolder: (String) -> Unit,
+) {
+    val video = item.file
+    val folderPath = video.folderPath
+    val folderLabel = video.folderName?.takeIf { it.isNotBlank() }
+        ?: folderPath?.substringAfterLast('/').orEmpty()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlay(video.id) }
+            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(SEARCH_THUMB_WIDTH, SEARCH_THUMB_HEIGHT)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium),
+        ) {
+            VideoThumbnail(
+                uri = video.uri,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(MaterialTheme.shapes.medium),
+                contentDescription = video.displayName,
+            )
+
+            if (isNew) {
+                Badge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp),
+                ) {
+                    Text(stringResource(R.string.folder_row_new_badge))
+                }
+            }
+
+            if (video.durationMs > 0L) {
+                Text(
+                    text = formatDuration(video.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .background(Color(0x99000000), MaterialTheme.shapes.extraSmall)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.displayName,
+                style = ExpressiveTheme.typography.bodyMediumEmphasized,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            val metaParts = buildList {
+                if (folderLabel.isNotBlank()) add(folderLabel)
+                if (video.durationMs > 0L) {
+                    add(formatDuration(video.durationMs) + sizeSuffix(video.sizeBytes))
+                } else if (video.sizeBytes > 0L) {
+                    add(sizeSuffix(video.sizeBytes).removePrefix(" · "))
+                }
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (!folderPath.isNullOrBlank()) {
+            IconButton(onClick = { onOpenFolder(folderPath) }) {
+                Icon(
+                    imageVector = Icons.Filled.FolderOpen,
+                    contentDescription = stringResource(R.string.library_search_cd_open_folder),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
 
 /**
  * 一个文件夹行。
@@ -479,8 +761,8 @@ private fun FolderRow(
                     if (dragging) {
                         Modifier
                             .graphicsLayer { translationY = reorder.offsetY }
-                            .shadow(4.dp, MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+                            .shadow(6.dp, MaterialTheme.shapes.large)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.large)
                     } else {
                         Modifier
                     },
@@ -489,6 +771,18 @@ private fun FolderRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 角标：M3 的 BadgedBox + Badge（容器 error / 内容 onError，由主题给）。
+            // 置顶文件夹用 primaryContainer 底板、普通文件夹用 surfaceContainerHigh 底板，
+            // 在不增加节点数的前提下建立清晰的 M3E 视觉分层。
+            val iconContainerColor = if (entry.pinned) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val iconTint = if (entry.pinned) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
             BadgedBox(
                 badge = {
                     if (summary.newCount > 0) {
@@ -507,13 +801,13 @@ private fun FolderRow(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
+                        .background(iconContainerColor, MaterialTheme.shapes.large),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Folder,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = iconTint,
                         modifier = Modifier.size(30.dp),
                     )
                 }
@@ -535,7 +829,11 @@ private fun FolderRow(
                     Text(
                         text = summary.folderName?.takeIf { it.isNotBlank() }
                             ?: summary.folderPath.substringAfterLast('/'),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (entry.pinned) {
+                            ExpressiveTheme.typography.titleMediumEmphasized
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -580,72 +878,116 @@ private fun SummaryBar(folders: Int, videos: Int, newCount: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = pluralStringResource(R.plurals.library_summary_counts, folders, folders, videos),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (newCount > 0) {
+        Surface(
+            shape = ExpressiveTheme.shapes.full,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
             Text(
-                text = pluralStringResource(R.plurals.library_summary_new_videos, newCount, newCount),
+                text = pluralStringResource(R.plurals.library_summary_counts, folders, folders, videos),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
+        }
+        if (newCount > 0) {
+            Surface(
+                shape = ExpressiveTheme.shapes.full,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Text(
+                    text = pluralStringResource(R.plurals.library_summary_new_videos, newCount, newCount),
+                    style = ExpressiveTheme.typography.labelMediumEmphasized,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }
 
-/**
- * 「还没配凭据」的提示卡：图标 + 一句话 + 「去设置」。
- *
- * 早先是一整条通栏的 errorContainer 色块（整条可点）。M3 的做法是**卡片**：
- * 容器色 + 图标 + 主/次两级文字 + 一个明确的操作按钮，不再让「整条都能点」承担全部交互。
- */
+/** 429 限流冷却横幅：每秒刷新剩余秒数，冷却结束自动消失。 */
 @Composable
-private fun CredentialBanner(onClick: () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
+private fun RateLimitBanner(untilMs: Long) {
+    var now by remember(untilMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(untilMs) {
+        while (untilMs > System.currentTimeMillis()) {
+            now = System.currentTimeMillis()
+            delay(1_000L)
+        }
+        now = System.currentTimeMillis()
+    }
+    val remainingSec = ((untilMs - now + 999L) / 1000L).coerceAtLeast(0L)
+    if (remainingSec <= 0L) return
+
+    ExpressiveBannerCard(
+        icon = Icons.Filled.HourglassTop,
+        title = stringResource(R.string.library_banner_rate_limited_title),
+        message = stringResource(R.string.library_banner_rate_limited_desc, remainingSec),
+        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+/** 批量识别实时进度条 + 阶段文字 + 取消入口。 */
+@Composable
+private fun IdentifyProgressStrip(
+    progress: com.solidplayer.core.data.repository.LibraryIdentifyCoordinator.Progress,
+    onCancel: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (progress.total > 0 && progress.done > 0) {
+            LinearProgressIndicator(
+                progress = { progress.percent },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = Icons.Filled.Key,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
+            Text(
+                text = if (progress.total > 0 && progress.done > 0) {
+                    stringResource(
+                        R.string.library_identify_progress_running,
+                        progress.done,
+                        progress.total,
+                    )
+                } else {
+                    stringResource(R.string.library_identify_progress_preparing)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.library_banner_credential_title),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    text = stringResource(R.string.library_banner_credential_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            TextButton(
-                onClick = onClick,
-                // 默认的 primary 落在 errorContainer 上对比度不够
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ),
-            ) {
-                Text(stringResource(R.string.library_banner_credential_action))
+            TextButton(onClick = onCancel) {
+                Text(stringResource(R.string.common_cancel))
             }
         }
     }
+}
+
+/** 「还没配凭据」的提示卡：复用统一 M3E [ExpressiveBannerCard]。 */
+@Composable
+private fun CredentialBanner(onClick: () -> Unit) {
+    ExpressiveBannerCard(
+        icon = Icons.Filled.Key,
+        title = stringResource(R.string.library_banner_credential_title),
+        message = stringResource(R.string.library_banner_credential_subtitle),
+        containerColor = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        actionLabel = stringResource(R.string.library_banner_credential_action),
+        onAction = onClick,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 /**
@@ -656,85 +998,29 @@ private fun CredentialBanner(onClick: () -> Unit) {
  */
 @Composable
 private fun DegradedBanner() {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Info,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = stringResource(R.string.library_banner_degraded),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-    }
+    ExpressiveBannerCard(
+        icon = Icons.Filled.Info,
+        message = stringResource(R.string.library_banner_degraded),
+        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
-/**
- * 空态：图标 + 一句话 + 「重新扫描」。
- *
- * 之前只有一行居中的字，既不知道「发生了什么」，也没有一个能按的动作
- * （下拉刷新是手势，不该指望每个用户都会）。扫描中换成进度圈。
- */
+/** 空态 / 扫描中占位：复用统一 M3E [EmptyStateView]。 */
 @Composable
 private fun EmptyHint(scanning: Boolean, onRescan: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        if (scanning) {
-            CircularProgressIndicator()
-            Spacer(modifier = Modifier.size(16.dp))
-            Text(
-                text = stringResource(R.string.library_empty_scanning),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.VideoLibrary,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(56.dp),
-            )
-            Spacer(modifier = Modifier.size(16.dp))
-            Text(
-                text = stringResource(R.string.library_empty_title),
-                style = MaterialTheme.typography.titleMedium,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.size(8.dp))
-            Text(
-                text = stringResource(R.string.library_empty_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.size(24.dp))
-            Button(onClick = onRescan) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(stringResource(R.string.common_rescan))
-            }
-        }
-    }
+    EmptyStateView(
+        icon = Icons.Filled.VideoLibrary,
+        title = stringResource(R.string.library_empty_title),
+        subtitle = stringResource(R.string.library_empty_subtitle),
+        loading = scanning,
+        loadingMessage = stringResource(R.string.library_empty_scanning),
+        actionLabel = stringResource(R.string.common_rescan),
+        actionIcon = Icons.Filled.Refresh,
+        onAction = onRescan,
+        modifier = modifier,
+    )
 }
 
 /**

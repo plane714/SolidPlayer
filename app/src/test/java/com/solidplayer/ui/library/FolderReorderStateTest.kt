@@ -12,27 +12,32 @@ import org.junit.Test
  * 拖拽会话（`FolderReorderState`）的手感与落点口径单测。
  *
  * 位置对不对要靠眼睛看，但**交给落盘侧的那份顺序**只有把 begin / follow / shift / drop
- * 串起来才验得出来。这里覆盖三类：
+ * 串起来才验得出来。这里覆盖：
  * 1. 换位阈值与位移补偿（跟手的前提）；
  * 2. 自动滚动只补位移、同时校正行内坐标（否则贴边滚动会越滚越偏）；
  * 3. 交出去的 `target` 就是界面上那份 —— 早先版本在调用侧按「拖之前的下标」取被拖项，
  *    只要真的移过位就挪错人；
  * 4. 「这次算不算拖过」的判据是**换过位**，不是「手指动过」—— 它决定长按原地松手弹不弹
- *    「置顶 / 取消置顶」菜单。
+ *    「置顶 / 取消置顶」菜单；
+ * 5. 置顶区块：置顶行**不进入拖拽**（长按退化成原地松手，仍弹「取消置顶」菜单）；
+ *    非置顶行进不了置顶区，到界时位移被钳住（行不会先飞过去再弹回来）；
+ * 6. 渲染侧同一条不变量：置顶行永远在顶部区块（`reorderEntries`），
+ *    旧数据里「非置顶压在置顶之上」自然归位。
  */
 class FolderReorderStateTest {
 
     private fun entries(vararg names: String): List<FolderEntry> =
-        names.map { name ->
-            FolderEntry(
-                folder = VideoFolderSummary(
-                    folderPath = "/$name",
-                    folderName = name,
-                    videoCount = 1,
-                ),
-                pinned = false,
-            )
-        }
+        names.map { name -> entry(name, pinned = false) }
+
+    private fun entry(name: String, pinned: Boolean): FolderEntry =
+        FolderEntry(
+            folder = VideoFolderSummary(
+                folderPath = "/$name",
+                folderName = name,
+                videoCount = 1,
+            ),
+            pinned = pinned,
+        )
 
     /** 行高与手指落点（px，具体单位无所谓，只要传进去的和断言里用的是同一套）。 */
     private val rowPx = 80f
@@ -164,5 +169,88 @@ class FolderReorderStateTest {
     fun `换过位才提交，被抢走就丢弃`() {
         assertEquals(HoldOutcome.Commit, resolveHoldOutcome(moved = true, endedWithUp = true))
         assertEquals(HoldOutcome.Discard, resolveHoldOutcome(moved = true, endedWithUp = false))
+    }
+
+    @Test
+    fun `非置顶行拖不进置顶区，到界就停`() {
+        val state = FolderReorderState().apply {
+            begin(
+                listOf(
+                    entry("pin", pinned = true),
+                    entry("a", pinned = false),
+                    entry("b", pinned = false),
+                    entry("c", pinned = false),
+                ),
+                index = 3,
+                grabY = grabPx,
+                rowHeight = rowPx,
+            )
+        }
+
+        // 一路往上拖三行高：最多爬到第 2 位（置顶区块的下沿），位移被钳在边界上
+        state.follow(grabPx - rowPx * 3f - 1f)
+        assertEquals(1, state.index)
+        assertEquals(0f, state.offsetY, 0.001f)
+
+        // 继续往上也只是被钳住：行停在区块下沿，不会视觉上先飞进置顶区、松手再弹回来
+        state.follow(grabPx - rowPx * 4f)
+        assertEquals(1, state.index)
+        assertEquals(0f, state.offsetY, 0.001f)
+
+        val drop = state.drop()!!
+        assertEquals(listOf("/pin", "/c", "/a", "/b"), drop.target)
+        assertEquals(3, drop.from)
+        assertEquals(1, drop.to)
+    }
+
+    @Test
+    fun `置顶行长按不进入拖拽，原地松手弹取消置顶菜单`() {
+        val state = FolderReorderState().apply {
+            begin(
+                listOf(
+                    entry("p1", pinned = true),
+                    entry("p2", pinned = true),
+                    entry("a", pinned = false),
+                ),
+                index = 0,
+                grabY = grabPx,
+                rowHeight = rowPx,
+            )
+        }
+
+        // begin 直接拒绝置顶行：没有会话，手指怎么走都不该产生位移或换位
+        assertFalse(state.active)
+        state.follow(grabPx + rowPx * 2f)
+        assertFalse(state.moved)
+        assertNull(state.drop())
+
+        // 这次长按的归宿 = 「原地松手」→ 弹「取消置顶」菜单，而不是提交顺序
+        assertEquals(HoldOutcome.Menu, resolveHoldOutcome(state.moved, endedWithUp = true))
+    }
+
+    @Test
+    fun `渲染先把置顶行归到顶部，旧数据里非置顶压在置顶之上也会自动归位`() {
+        val entries = listOf(entry("a", pinned = false), entry("p", pinned = true))
+
+        // 旧版本允许这样拖：非置顶的 /a 排在置顶的 /p 之上 —— 渲染侧钉死「置顶在顶」
+        assertEquals(
+            listOf("/p", "/a"),
+            reorderEntries(entries, listOf("/a", "/p")).map { it.folder.folderPath },
+        )
+    }
+
+    @Test
+    fun `渲染时置顶区块内部仍按显式顺序排，区块外顺序不受图钉影响`() {
+        val entries = listOf(
+            entry("p1", pinned = true),
+            entry("a", pinned = false),
+            entry("p2", pinned = true),
+            entry("b", pinned = false),
+        )
+
+        assertEquals(
+            listOf("/p2", "/p1", "/b", "/a"),
+            reorderEntries(entries, listOf("/p2", "/p1", "/b", "/a")).map { it.folder.folderPath },
+        )
     }
 }

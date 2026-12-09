@@ -32,6 +32,11 @@ import androidx.compose.runtime.setValue
  * ### 一次拖拽里「谁在拖」只变两次
  * [draggedKey] 与 [order] / [index] 分开存：前者在起手与收手各变一次，后者每换一次位就变一次。
  * 行渲染只读前者，于是换位不会把整张表的行都重组一遍（这正是「卡顿」的来源之一）。
+ *
+ * ### 置顶区块：置顶行不拖，其它行拖不进来
+ * **置顶（图钉）行不可拖动** —— [begin] 遇到置顶行直接不开会话，那次长按退化成
+ * 「原地松手」弹「取消置顶」菜单。非置顶行则拖不进置顶区块（[minIndex]）：
+ * 位移先被钳进边界再换位，行**到界就停**，落点天然满足「置顶在最前」。
  */
 @Stable
 internal class FolderReorderState {
@@ -71,16 +76,39 @@ internal class FolderReorderState {
 
     val active: Boolean get() = order != null
 
+    /**
+     * 被拖行允许停留的下标区间（闭区间）——「置顶区块」的天花板。
+     *
+     * **置顶（图钉）行不可拖动**（[begin] 直接拒绝，见下），所以区间只对非置顶行有意义：
+     * 它最多爬到区块下沿（[minIndex] = 置顶区块的大小），再往上就是别人的地盘。
+     * 渲染侧保证置顶项连续在顶（见 `FolderListViewModel.reorderEntries`），
+     * 分界线就是「pinned 的行数」，[begin] 起手时算一次，一次拖拽里不变。
+     *
+     * 屏幕侧的边缘自动滚动也读它们：行已经到界时还继续滚，滚出来的补偿会被钳制吃掉，
+     * 行就跳一下（见 [settle]）。
+     */
+    var minIndex = 0
+        private set
+    var maxIndex = Int.MAX_VALUE
+        private set
+
     private var startIndex = -1
     private var grabY = 0f
     private var rowHeight = 1f
 
     fun begin(entries: List<FolderEntry>, index: Int, grabY: Float, rowHeight: Float) {
         if (index !in entries.indices) return
+        // 置顶行不可拖动：不开会话。这次长按的归宿由 resolveHoldOutcome 判定为
+        // 「原地松手」→ 弹「取消置顶」菜单。想调位置就显式取消置顶 / 重新置顶
+        // （后置顶的排最前），隐式拖拽让位给显式动作。
+        if (entries[index].pinned) return
         order = entries
         this.index = index
         startIndex = index
         draggedKey = entries[index].folder.folderPath
+        // 渲染侧保证置顶项连续在顶，「pinned 的行数」就是区块分界线
+        minIndex = entries.count { it.pinned }
+        maxIndex = entries.lastIndex
         this.grabY = grabY
         this.rowHeight = rowHeight.coerceAtLeast(1f)
         localY = grabY
@@ -114,18 +142,26 @@ internal class FolderReorderState {
      * 越过邻居一半高度就换位，换位的同时把位移补回一个行高 —— 行始终待在手指底下，
      * 不会在换位那一帧跳一下。反方向的判断阈值是同一条（±半个行高），
      * 换位后位移必然落回 ±半个行高之内，所以不会来回抖。
+     *
+     * 先把位移钳进「区块边界」允许的范围：被拖行**到界就停**，不会视觉上先飞进
+     * 置顶区（或飞出列表两端）、松手再弹回来。钳制用当前 [index] 算，换一次位边界
+     * 跟着放宽一个行高，与循环里每换一次位补回一个行高正好对齐，不会边换边钳。
      */
     private fun settle() {
         val list = order?.toMutableList() ?: return
         val half = rowHeight / 2f
+        offsetY = offsetY.coerceIn(
+            (minIndex - index) * rowHeight,
+            (maxIndex - index) * rowHeight,
+        )
         var swapped = false
-        while (offsetY < -half && index > 0) {
+        while (offsetY < -half && index > minIndex) {
             list.add(index - 1, list.removeAt(index))
             index -= 1
             offsetY += rowHeight
             swapped = true
         }
-        while (offsetY > half && index < list.lastIndex) {
+        while (offsetY > half && index < maxIndex) {
             list.add(index + 1, list.removeAt(index))
             index += 1
             offsetY -= rowHeight

@@ -1,33 +1,34 @@
 package com.solidplayer.ui.library
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.solidplayer.R
 import com.solidplayer.core.data.network.dto.MatchResultV2
+import com.solidplayer.ui.common.ExpressiveGroupedCard
+import com.solidplayer.ui.common.InlineLoadingRow
+import com.solidplayer.ui.theme.ExpressiveTheme
 
 /**
  * 单文件识别的两个弹窗（识别 / 多候选）。
@@ -51,7 +52,7 @@ internal fun IdentifyDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = stringResource(R.string.common_local_file, dialog.fileName),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = ExpressiveTheme.typography.bodySmallEmphasized,
                 )
                 Text(
                     text = stringResource(R.string.identify_hint),
@@ -66,35 +67,37 @@ internal fun IdentifyDialog(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                // 两个次要入口放在内容区：M3 的对话框只留「一个主动作 + 一个取消」，
-                // 之前把三个文字按钮都塞在 dismissButton 里，窄屏上会挤成一团。
+                // 两个次要入口放在内容区并使用 FilledTonalButton 区分主次层级：
+                // M3 对话框底部只留「一个主动作 + 一个取消」，窄屏也不会拥挤。
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = onManualMatch,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(stringResource(R.string.identify_match_by_name), maxLines = 1)
+                        Text(
+                            text = stringResource(R.string.identify_match_by_name),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    OutlinedButton(
+                    FilledTonalButton(
                         onClick = onOpenSearch,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(stringResource(R.string.identify_open_search), maxLines = 1)
+                        Text(
+                            text = stringResource(R.string.identify_open_search),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (busy) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = stringResource(R.string.identify_in_progress),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                    InlineLoadingRow(message = stringResource(R.string.identify_in_progress))
                 }
             }
         },
@@ -119,7 +122,7 @@ internal fun CandidatesDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.identify_candidates_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = pluralStringResource(
                         R.plurals.identify_candidates_summary,
@@ -129,42 +132,62 @@ internal fun CandidatesDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                // 候选多时必须能滚：之前是 Column + forEach，候选一多就把按钮挤出屏幕
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                // 候选多时必须能滚；采用 M3E 分组卡片与色调层级突出第一条推荐项
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     itemsIndexed(dialog.candidates) { index, candidate ->
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = candidate.animeTitle?.takeIf { it.isNotBlank() }
-                                        ?: stringResource(R.string.common_unknown_work),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    text = stringResource(
-                                        R.string.identify_candidate_detail,
-                                        candidate.episodeTitle.orEmpty(),
-                                        stringResource(R.string.common_episode_id, candidate.episodeId),
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            },
-                            trailingContent = if (index == 0) {
-                                {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    ) {
-                                        Text(stringResource(R.string.identify_candidate_recommended))
-                                    }
-                                }
+                        val isRecommended = index == 0
+                        ExpressiveGroupedCard(
+                            index = index,
+                            count = dialog.candidates.size,
+                            containerColor = if (isRecommended) {
+                                MaterialTheme.colorScheme.secondaryContainer
                             } else {
-                                null
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             },
-                            modifier = Modifier.clickable { onSelect(candidate) },
-                        )
+                            onClick = { onSelect(candidate) },
+                        ) {
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = candidate.animeTitle?.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.common_unknown_work),
+                                        style = if (isRecommended) {
+                                            ExpressiveTheme.typography.bodyMediumEmphasized
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.identify_candidate_detail,
+                                            candidate.episodeTitle.orEmpty(),
+                                            stringResource(R.string.common_episode_id, candidate.episodeId),
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                trailingContent = if (isRecommended) {
+                                    {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ) {
+                                            Text(stringResource(R.string.identify_candidate_recommended))
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
                     }
                 }
             }

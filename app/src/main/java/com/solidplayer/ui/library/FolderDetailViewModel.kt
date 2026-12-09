@@ -5,8 +5,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.solidplayer.R
+import com.solidplayer.core.data.db.FolderVideoItem
+import com.solidplayer.core.data.db.MatchState
 import com.solidplayer.core.data.db.MatchType
-import com.solidplayer.core.data.db.MediaFileEntity
+import com.solidplayer.core.data.db.needsAutoIdentify
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
 import com.solidplayer.core.data.network.ApiResult
 import com.solidplayer.core.data.network.dto.MatchResultV2
@@ -32,7 +34,9 @@ import javax.inject.Inject
 data class FolderDetailUiState(
     val folderPath: String = "",
     val folderName: String = "",
-    val videos: List<MediaFileEntity> = emptyList(),
+    val videos: List<FolderVideoItem> = emptyList(),
+    /** 内存中已有可免联网直选的候选数量（mediaFileId -> 候选条数） */
+    val cachedCandidateCounts: Map<Long, Int> = emptyMap(),
     val credentialsConfigured: Boolean = false,
     /** 下拉刷新触发的全机重扫正在进行（列表外只显示一条进度线） */
     val scanning: Boolean = false,
@@ -41,9 +45,13 @@ data class FolderDetailUiState(
     val dialog: LibraryDialog? = null,
     val message: UiText? = null,
 ) {
-    /** 本目录里还没识别的（手动绑定的不算） */
+    /** 已绑定到弹幕库的视频数 */
+    val matchedCount: Int
+        get() = videos.count { it.file.episodeId != null }
+
+    /** 本目录里真正待自动识别的（排除已匹配、负缓存冷却中、多候选、自动跳过与手动忽略） */
     val pendingCount: Int
-        get() = videos.count { it.episodeId == null && it.matchType != MatchType.MANUAL }
+        get() = videos.count { it.file.needsAutoIdentify() }
 
     val busy: Boolean get() = scanning || matching || identify.running
 }
@@ -78,12 +86,19 @@ class FolderDetailViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            repository.observeFolderVideos(folderPath).collect { videos ->
+            repository.observeFolderVideoItems(folderPath).collect { videos ->
+                val candidateCounts = buildMap {
+                    for (item in videos) {
+                        val size = matchRepository.cachedCandidates(item.file.id)?.size ?: 0
+                        if (size > 0) put(item.file.id, size)
+                    }
+                }
                 _state.update {
                     it.copy(
                         videos = videos,
+                        cachedCandidateCounts = candidateCounts,
                         // 兜底的「文件夹」是可翻译文案，交给界面层（`folder_name_fallback`）处理
-                        folderName = videos.firstOrNull()?.folderName
+                        folderName = videos.firstOrNull()?.file?.folderName
                             ?: folderPath.substringAfterLast('/'),
                     )
                 }
@@ -112,13 +127,46 @@ class FolderDetailViewModel @Inject constructor(
     fun identifyFolder() {
         if (!requireCredentials()) return
         val ids = _state.value.videos
-            .filter { it.episodeId == null && it.matchType != MatchType.MANUAL }
-            .map { it.id }
+            .filter { it.file.needsAutoIdentify() }
+            .map { it.file.id }
         if (ids.isEmpty()) {
             _state.update { it.copy(message = UiText.res(R.string.folder_message_no_pending)) }
             return
         }
         coordinator.identifyFiles(ids)
+    }
+
+    /** 直接打开内存缓存的多候选列表（0 次网络请求）；缓存失效时回退到单文件识别弹窗。 */
+    fun openCachedCandidates(fileId: Long) {
+        val candidates = matchRepository.cachedCandidates(fileId)
+        if (!candidates.isNullOrEmpty()) {
+            _state.update {
+                it.copy(dialog = LibraryDialog.Candidates(fileId, candidates, manual = true))
+            }
+        } else {
+            openIdentify(fileId)
+        }
+    }
+
+    /** 切换「标记为无弹幕（不再自动识别）」与「恢复自动识别」。 */
+    fun toggleIgnored(fileId: Long) {
+        val entity = _state.value.videos.firstOrNull { it.file.id == fileId }?.file ?: return
+        if (entity.episodeId != null) return
+        val markIgnored = entity.matchState != MatchState.IGNORED
+        viewModelScope.launch {
+            matchRepository.setIgnored(fileId, markIgnored)
+            _state.update {
+                it.copy(
+                    message = UiText.res(
+                        if (markIgnored) {
+                            R.string.folder_message_marked_ignored
+                        } else {
+                            R.string.folder_message_restored_auto
+                        },
+                    ),
+                )
+            }
+        }
     }
 
     fun cancelIdentify() = coordinator.cancel()
@@ -165,7 +213,7 @@ class FolderDetailViewModel @Inject constructor(
 
     /** 先弹确认框 —— 删的是磁盘上的真实视频，不可恢复，不能只凭菜单一点就删。 */
     fun askDeleteOriginal(fileId: Long) {
-        val entity = _state.value.videos.firstOrNull { it.id == fileId } ?: return
+        val entity = _state.value.videos.firstOrNull { it.file.id == fileId }?.file ?: return
         _state.update {
             it.copy(dialog = LibraryDialog.DeleteOriginal(fileId = fileId, fileName = entity.displayName))
         }
@@ -191,7 +239,7 @@ class FolderDetailViewModel @Inject constructor(
     // ── 单文件识别（P0 路径）──────────────────────────────────────
 
     fun openIdentify(fileId: Long) {
-        val entity = _state.value.videos.firstOrNull { it.id == fileId } ?: return
+        val entity = _state.value.videos.firstOrNull { it.file.id == fileId }?.file ?: return
         _state.update {
             it.copy(
                 dialog = LibraryDialog.Identify(
@@ -211,7 +259,7 @@ class FolderDetailViewModel @Inject constructor(
     /** 「自动识别」：上传前 16MB 哈希 + 文件名（`matchMode = hashAndFileName`）。 */
     fun runAutoMatch() {
         val dialog = _state.value.dialog as? LibraryDialog.Identify ?: return
-        val entity = _state.value.videos.firstOrNull { it.id == dialog.fileId } ?: return
+        val entity = _state.value.videos.firstOrNull { it.file.id == dialog.fileId }?.file ?: return
         launchMatch(dialog.fileId, manual = false) {
             matchRepository.matchByHashAndName(mediaRepository.toEntry(entity))
         }
@@ -253,19 +301,25 @@ class FolderDetailViewModel @Inject constructor(
                             }
                         }
 
-                        outcome.candidates.isNotEmpty() -> _state.update {
-                            it.copy(
-                                matching = false,
-                                dialog = LibraryDialog.Candidates(fileId, outcome.candidates, manual),
-                            )
+                        outcome.candidates.isNotEmpty() -> {
+                            matchRepository.recordNonExactOutcome(fileId, outcome.candidates)
+                            _state.update {
+                                it.copy(
+                                    matching = false,
+                                    dialog = LibraryDialog.Candidates(fileId, outcome.candidates, manual),
+                                )
+                            }
                         }
 
-                        else -> _state.update {
-                            it.copy(
-                                matching = false,
-                                dialog = null,
-                                message = UiText.res(R.string.folder_message_no_match),
-                            )
+                        else -> {
+                            matchRepository.recordNonExactOutcome(fileId, emptyList())
+                            _state.update {
+                                it.copy(
+                                    matching = false,
+                                    dialog = null,
+                                    message = UiText.res(R.string.folder_message_no_match),
+                                )
+                            }
                         }
                     }
                 }
@@ -298,7 +352,7 @@ class FolderDetailViewModel @Inject constructor(
     // ── 手动搜索（P1）─────────────────────────────────────────────
 
     fun openSearch(fileId: Long) {
-        val entity = _state.value.videos.firstOrNull { it.id == fileId } ?: return
+        val entity = _state.value.videos.firstOrNull { it.file.id == fileId }?.file ?: return
         val parsed = FileNameParser.parse(entity.displayName)
         val keyword = entity.parsedTitle.orEmpty().ifBlank { parsed.title }.ifBlank { entity.displayName }
 
@@ -311,8 +365,8 @@ class FolderDetailViewModel @Inject constructor(
                 ),
             )
         }
-        // 直接帮用户搜一次，省掉他再点一下按钮
-        runSearch()
+        // 不再一弹窗就自动发网络请求：很多原始文件名清洗后仍需用户微调，
+        // 预填好关键词由用户确认后点击「搜索」或回车再发请求，减少无效调用。
     }
 
     fun onSearchKeywordChange(value: String) {
@@ -398,6 +452,10 @@ class FolderDetailViewModel @Inject constructor(
     private fun describeFailure(failure: ApiResult.Failure): UiText = when {
         failure.isCredentialMissing -> UiText.res(R.string.common_credentials_missing)
         failure.isAuthFailure -> UiText.res(R.string.common_credentials_auth_failed)
+        failure.isRateLimited -> UiText.res(
+            R.string.common_rate_limited,
+            failure.retryAfterSeconds ?: 60L,
+        )
         else -> UiText.res(R.string.folder_message_identify_failed, failure.message)
     }
 }

@@ -4,17 +4,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.solidplayer.R
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
+import com.solidplayer.core.data.db.FolderVideoItem
 import com.solidplayer.core.data.db.VideoFolderSummary
+import com.solidplayer.core.data.network.DandanplayRateLimiter
 import com.solidplayer.core.data.repository.LibraryIdentifyCoordinator
 import com.solidplayer.core.data.repository.PinnedFolderCodec
 import com.solidplayer.core.data.repository.PinnedFolderStore
 import com.solidplayer.core.data.repository.VideoLibraryRepository
 import com.solidplayer.ui.common.UiText
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -37,32 +44,40 @@ data class FolderListUiState(
     /** 只读到系统媒体库索引（分区存储下读不到真实目录）时为 true，首页要给一句提示 */
     val degraded: Boolean = false,
     val credentialsConfigured: Boolean = false,
+    /** 429 限流冷却截止时刻（epoch millis）；0 或过期表示未限流 */
+    val rateLimitUntilMs: Long = 0L,
     val identify: LibraryIdentifyCoordinator.Progress = LibraryIdentifyCoordinator.Progress(),
+    val searchActive: Boolean = false,
+    val searchQuery: String = "",
+    val searchResults: List<FolderVideoItem> = emptyList(),
     val message: UiText? = null,
 ) {
-    val busy: Boolean get() = scanning || identify.running
-
     val totalVideos: Int get() = folders.sumOf { it.folder.videoCount }
 
     val totalNew: Int get() = folders.sumOf { it.folder.newCount }
 }
 
 /**
- * 媒体库首页（图一）：自动发现的「含视频的文件夹」列表。
+ * 媒体库首页（图一）：自动发现的「含视频的文件夹」列表，支持全库文件搜索。
  *
  * 页面**不持有识别任务** —— 批量识别在应用级的 [LibraryIdentifyCoordinator] 上跑，
  * 用户点进文件夹、再退回来，进度都还在。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class FolderListViewModel @Inject constructor(
     private val repository: VideoLibraryRepository,
     private val credentialRepository: DandanplayCredentialRepository,
+    private val rateLimiter: DandanplayRateLimiter,
     private val coordinator: LibraryIdentifyCoordinator,
     private val pinnedStore: PinnedFolderStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FolderListUiState(degraded = repository.canTraverse().not()))
     val state: StateFlow<FolderListUiState> = _state.asStateFlow()
+
+    private val _searchActive = MutableStateFlow(false)
+    private val _searchQuery = MutableStateFlow("")
 
     init {
         // 三路合流：目录聚合（Room Flow）、图钉、显式顺序（DataStore 两个 key）。
@@ -77,9 +92,28 @@ class FolderListViewModel @Inject constructor(
                 mergeFolders(folders, PinnedFolderCodec.effectiveOrder(order, pinned), pinned)
             }.collect { entries -> _state.update { it.copy(folders = entries) } }
         }
+        // 文件搜索：仅在进入搜索模式时订阅全库视频 Flow，关闭搜索后立即释放订阅。
+        viewModelScope.launch {
+            _searchActive
+                .flatMapLatest { active ->
+                    if (active) repository.observeAllVideoItems() else flowOf(emptyList())
+                }
+                .combine(_searchQuery) { allVideos, query ->
+                    filterSearchVideos(allVideos, query)
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { results ->
+                    _state.update { it.copy(searchResults = results) }
+                }
+        }
         viewModelScope.launch {
             credentialRepository.isConfigured.collect { configured ->
                 _state.update { it.copy(credentialsConfigured = configured) }
+            }
+        }
+        viewModelScope.launch {
+            rateLimiter.state.collect { limit ->
+                _state.update { it.copy(rateLimitUntilMs = limit.blockedUntilMs) }
             }
         }
         viewModelScope.launch {
@@ -101,7 +135,7 @@ class FolderListViewModel @Inject constructor(
      * 闸门放在**仓库（单例）**上而不是本 VM 的字段里：扫描时机被明确收敛成
      * 「每次进入软件一次 + 用户手动下拉」，而 VM 是导航栈条目的作用域 ——
      * 旋转、系统回收后恢复、导航图重建都会换出新实例，记在 VM 里就变成
-     * 「某些重建顺带重扫一遍全机」。真正的重扫入口只有下拉刷新与顶栏按钮。
+     * 「某些重建顺带重扫一遍全机」。真正的手动重扫入口为下拉刷新。
      */
     fun autoScanOnce() {
         if (!repository.claimAutoScan()) return
@@ -140,25 +174,25 @@ class FolderListViewModel @Inject constructor(
             // 刻意**不在扫描后顺带识别**：扫描是纯本地动作（遍历 + 入库），
             // 而识别要按文件算 16MB 哈希再打弹弹play —— 一次全机扫描会瞬间产生
             // 几十上百次请求（官方明确会限流拦截，见文档 §10）。
-            // 识别只认两个显式入口：媒体库的「识别全部 / 识别本目录」，
+            // 识别只认显式入口：文件夹详情页的「识别本目录」，
             // 以及播放页的「点开即识别」（见 PlayerViewModel.identifyAndLoad）。
         }
     }
 
-    fun identifyAll() {
-        if (!requireCredentials()) return
-        coordinator.identifyPending()
+    fun openSearch() {
+        _searchActive.value = true
+        _state.update { it.copy(searchActive = true) }
     }
 
-    fun reidentifyAll() {
-        if (!requireCredentials()) return
-        coordinator.reidentifyAll()
+    fun closeSearch() {
+        _searchActive.value = false
+        _searchQuery.value = ""
+        _state.update { it.copy(searchActive = false, searchQuery = "", searchResults = emptyList()) }
     }
 
-    fun retryFailed() {
-        if (!_state.value.identify.canRetryFailed) return
-        if (!requireCredentials()) return
-        coordinator.retryFailed()
+    fun onSearchQueryChange(query: String) {
+        _searchQuery.value = query
+        _state.update { it.copy(searchQuery = query) }
     }
 
     fun cancelIdentify() = coordinator.cancel()
@@ -201,19 +235,55 @@ class FolderListViewModel @Inject constructor(
     }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
+}
 
-    private fun requireCredentials(): Boolean {
-        if (_state.value.credentialsConfigured) return true
-        _state.update { it.copy(message = UiText.res(R.string.common_credentials_missing)) }
-        return false
+/**
+ * 首页本地文件搜索过滤与排序（纯函数，供 ViewModel 与单测共用）。
+ *
+ * 支持空格分隔的多关键词 AND 匹配（忽略大小写），并按相关度排序：
+ * 0. 文件名前缀命中完整关键词；
+ * 1. 文件名命中全部关键词；
+ * 2. 文件名 / 所在目录名 / 已匹配作品名 / 剧集名联合命中全部关键词。
+ */
+internal fun filterSearchVideos(
+    videos: List<FolderVideoItem>,
+    query: String,
+): List<FolderVideoItem> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return emptyList()
+
+    return videos.mapNotNull { item ->
+        val name = item.file.displayName
+        val folder = item.file.folderName.orEmpty()
+        val anime = item.animeTitle.orEmpty()
+        val episode = item.episodeTitle.orEmpty()
+
+        val rank = when {
+            name.startsWith(trimmed, ignoreCase = true) -> 0
+            tokens.all { token -> name.contains(token, ignoreCase = true) } -> 1
+            tokens.all { token ->
+                name.contains(token, ignoreCase = true) ||
+                    folder.contains(token, ignoreCase = true) ||
+                    anime.contains(token, ignoreCase = true) ||
+                    episode.contains(token, ignoreCase = true)
+            } -> 2
+            else -> return@mapNotNull null
+        }
+        rank to item
     }
+        .sortedWith(compareBy({ it.first }, { it.second.file.displayName.lowercase() }))
+        .map { it.second }
 }
 
 /**
  * 把「目录聚合」「图钉」「显式顺序」并成首页要渲染的那一份列表。
  *
- * 图钉只决定那一行画不画图钉图标，**不参与排序**：顺序完全由 [order] 说了算 ——
- * 两者绑在一起时，「想排个序」就必然「顺手置顶」（见 `PinnedFolderCodec` 的 key 分工）。
+ * 图钉对渲染只有两件事：那一行画不画图钉图标，以及它**永远待在顶部区块里**
+ * （见 [reorderEntries] 的第一键）。区块内的排位完全由 [order] 说了算 ——
+ * 图钉本身仍是一个独立标记，拖拽永远不会让它出现或消失
+ * （见 `PinnedFolderCodec` 的 key 分工）。
  *
  * [order] 里那些已经不存在的目录（文件被删 / 换存储根）在这里自然失配、不显示，
  * 只影响展示、不回写盘。
@@ -234,19 +304,32 @@ private fun mergeFolders(
 /**
  * 按显式顺序 [order] 重排 [entries]，**各行的图钉状态原样保留**。
  *
- * 排序规则只有一条：在 [order] 里有位置的按位置排，没有的排在最后。
- * 用 `sortedBy` 而不是 `sortedWith(compareBy(...))` 的额外字段，是因为 Kotlin 的排序是**稳定**的：
- * 不在 [order] 里的那批在比较键上全部相等（同一个 `Int.MAX_VALUE`），于是它们的相对顺序
- * 原样保留 —— 目录名序不用在这里再写一遍（第二套排序规则就是第二个会漂移的地方）。
+ * 排序规则两条，且 Kotlin 的排序是**稳定**的（比较键相等的行保持原相对顺序，
+ * 所以不在 [order] 里的那批仍是目录名序，不用在这里再写一遍 —— 第二套排序规则
+ * 就是第二个会漂移的地方）：
+ *
+ * 1. **置顶（图钉）行永远构成顶部区块**。第一键把它们整体提到最前 —— 「置顶」
+ *    的含义就是「在所有人之上」，旧版本拖出来的「非置顶压在置顶之上」的数据
+ *    在这里自然归位，手势层的「区块分界线」（`FolderReorderState.minIndex/maxIndex`）
+ *    才有确定含义；
+ * 2. 区块内与区块外都按 [order] 里的位置排，没位置的排在最后（同一个
+ *    `Int.MAX_VALUE`，稳定排序保住名称序）。
  *
  * 拖拽落点的乐观更新与「目录聚合 × 偏好」的合流共用这一个函数：两处各写一份排序，
  * 就是两处会各自漂移的地方（见 `FolderListViewModel.commitReorder`）。
+ * 落盘侧不用配合改：`moveOrder` 的输入（松手时界面上的顺序）已经被手势层钳在
+ * 区块内，渲染侧再钉一次得到的还是同一份，「所见即所存」不破。
  */
-private fun reorderEntries(
+internal fun reorderEntries(
     entries: List<FolderEntry>,
     order: List<String>,
 ): List<FolderEntry> {
     if (order.isEmpty()) return entries
     val rank = order.withIndex().associate { (index, path) -> path to index }
-    return entries.sortedBy { rank[it.folder.folderPath] ?: Int.MAX_VALUE }
+    return entries.sortedWith(
+        compareBy(
+            { entry -> if (entry.pinned) 0 else 1 },
+            { entry -> rank[entry.folder.folderPath] ?: Int.MAX_VALUE },
+        ),
+    )
 }

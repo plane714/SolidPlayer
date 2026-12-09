@@ -24,10 +24,12 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,16 +58,18 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solidplayer.R
-import com.solidplayer.core.data.db.MediaFileEntity
+import com.solidplayer.core.data.db.FolderVideoItem
+import com.solidplayer.core.data.db.MatchState
 import com.solidplayer.core.data.db.isNew
 import com.solidplayer.core.data.repository.VideoLibraryRepository
+import com.solidplayer.ui.common.EmptyStateView
 import com.solidplayer.ui.common.VideoThumbnail
+import com.solidplayer.ui.theme.ExpressiveTheme
 
 private val THUMB_WIDTH = 124.dp
 private val THUMB_HEIGHT = 70.dp
@@ -102,6 +106,8 @@ fun FolderDetailScreen(
 
     val openPlayer: (Long) -> Unit = remember(onOpenPlayer) { { onOpenPlayer(it) } }
     val openIdentify: (Long) -> Unit = remember { { viewModel.openIdentify(it) } }
+    val openCachedCandidates: (Long) -> Unit = remember { { viewModel.openCachedCandidates(it) } }
+    val toggleIgnored: (Long) -> Unit = remember { { viewModel.toggleIgnored(it) } }
     val askDelete: (Long) -> Unit = remember { { viewModel.askDeleteOriginal(it) } }
 
     // `semantics { }` 里不是 Composable 作用域，描述文字要先在组合体里取好
@@ -170,71 +176,64 @@ fun FolderDetailScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 VideoCountBar(
                     total = state.videos.size,
+                    matched = state.matchedCount,
                     pending = state.pendingCount,
                     onIdentify = viewModel::identifyFolder,
                     enabled = !state.busy,
                 )
 
                 if (state.identify.running) {
-                    LinearProgressIndicator(
-                        progress = { state.identify.percent },
-                        modifier = Modifier.fillMaxWidth(),
+                    if (state.identify.total > 0 && state.identify.done > 0) {
+                        LinearProgressIndicator(
+                            progress = { state.identify.percent },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Text(
+                        text = if (state.identify.total > 0 && state.identify.done > 0) {
+                            stringResource(
+                                R.string.library_identify_progress_running,
+                                state.identify.done,
+                                state.identify.total,
+                            )
+                        } else {
+                            stringResource(R.string.library_identify_progress_preparing)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
 
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     if (state.videos.isEmpty()) {
                         item(contentType = CONTENT_EMPTY) {
-                            // 空态：图标 + 一句话 + 「重新扫描」。之前只有一行居中的字，没有可按的动作。
-                            Column(
-                                modifier = Modifier
-                                    .fillParentMaxSize()
-                                    .padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.VideoLibrary,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(56.dp),
-                                )
-                                Spacer(modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = stringResource(R.string.folder_empty_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.size(8.dp))
-                                Text(
-                                    text = stringResource(R.string.folder_empty_subtitle),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.size(24.dp))
-                                Button(onClick = viewModel::refresh) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.size(8.dp))
-                                    Text(stringResource(R.string.folder_empty_rescan))
-                                }
-                            }
+                            EmptyStateView(
+                                icon = Icons.Filled.VideoLibrary,
+                                title = stringResource(R.string.folder_empty_title),
+                                subtitle = stringResource(R.string.folder_empty_subtitle),
+                                actionLabel = stringResource(R.string.folder_empty_rescan),
+                                actionIcon = Icons.Filled.Refresh,
+                                onAction = viewModel::refresh,
+                                modifier = Modifier.fillParentMaxSize(),
+                            )
                         }
                     } else {
                         items(
                             items = state.videos,
-                            key = { it.id },
+                            key = { it.file.id },
                             contentType = { CONTENT_VIDEO },
-                        ) { video ->
+                        ) { item ->
                             VideoRow(
-                                video = video,
-                                isNew = video.isNew(newSince),
+                                item = item,
+                                cachedCandidateCount = state.cachedCandidateCounts[item.file.id] ?: 0,
+                                isNew = item.file.isNew(newSince),
                                 onPlay = openPlayer,
+                                onPickCachedCandidates = openCachedCandidates,
                                 onIdentify = openIdentify,
+                                onToggleIgnored = toggleIgnored,
                                 onDeleteFile = askDelete,
                             )
                         }
@@ -299,8 +298,14 @@ private fun DeleteOriginalDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.folder_delete_confirm), color = MaterialTheme.colorScheme.error)
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(stringResource(R.string.folder_delete_confirm))
             }
         },
         dismissButton = {
@@ -317,6 +322,7 @@ private const val CONTENT_EMPTY = "video-empty"
 @Composable
 private fun VideoCountBar(
     total: Int,
+    matched: Int,
     pending: Int,
     onIdentify: () -> Unit,
     enabled: Boolean,
@@ -324,21 +330,30 @@ private fun VideoCountBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            text = if (pending > 0) {
-                pluralStringResource(R.plurals.folder_count_pending, total, total, pending)
-            } else {
-                pluralStringResource(R.plurals.folder_count_all_identified, total, total)
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+        Surface(
+            shape = ExpressiveTheme.shapes.full,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            Text(
+                text = if (pending > 0) {
+                    pluralStringResource(R.plurals.folder_count_pending, total, total, matched, pending)
+                } else {
+                    pluralStringResource(R.plurals.folder_count_all_identified, total, total, matched)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
         if (pending > 0) {
-            TextButton(onClick = onIdentify, enabled = enabled) {
+            FilledTonalButton(
+                onClick = onIdentify,
+                enabled = enabled,
+            ) {
                 Text(stringResource(R.string.folder_action_identify))
             }
         }
@@ -346,19 +361,22 @@ private fun VideoCountBar(
 }
 
 /**
- * 视频行：缩略图（含时长 / NEW 角标）+ 文件名 + 字幕角标 + 溢出菜单。
+ * 视频行：缩略图（含时长 / NEW 角标）+ 文件名 + 弹幕状态/字幕角标 + 溢出菜单。
  *
- * 整行点击 = 播放（与旧媒体库一致：能少一次点击就少一次），所以溢出菜单里**不再重复放「播放」**；
- * 菜单只留「识别」与「删除原文件」两个显式入口，删除会先弹窗确认。
+ * 整行点击 = 播放（与旧媒体库一致：能少一次点击就少一次），所以溢出菜单里**不再重复放「播放」**。
  */
 @Composable
 private fun VideoRow(
-    video: MediaFileEntity,
+    item: FolderVideoItem,
+    cachedCandidateCount: Int,
     isNew: Boolean,
     onPlay: (Long) -> Unit,
+    onPickCachedCandidates: (Long) -> Unit,
     onIdentify: (Long) -> Unit,
+    onToggleIgnored: (Long) -> Unit,
     onDeleteFile: (Long) -> Unit,
 ) {
+    val video = item.file
     var menuOpen by remember { mutableStateOf(false) }
 
     Row(
@@ -371,13 +389,13 @@ private fun VideoRow(
         Box(
             modifier = Modifier
                 .size(THUMB_WIDTH, THUMB_HEIGHT)
-                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium),
         ) {
             VideoThumbnail(
                 uri = video.uri,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(MaterialTheme.shapes.small),
+                    .clip(MaterialTheme.shapes.medium),
                 contentDescription = video.displayName,
             )
 
@@ -412,7 +430,7 @@ private fun VideoRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = video.displayName,
-                style = MaterialTheme.typography.bodyMedium,
+                style = ExpressiveTheme.typography.bodyMediumEmphasized,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -426,16 +444,31 @@ private fun VideoRow(
                 )
             }
 
-            video.subtitleFormats?.takeIf { it.isNotBlank() }?.let { formats ->
+            val subtitles = video.subtitleFormats
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            val showDanmakuBadge = video.episodeId != null ||
+                video.matchState != MatchState.PENDING ||
+                cachedCandidateCount > 0
+
+            if (showDanmakuBadge || subtitles.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                // 「有字幕」标签：M3 的 Badge，容器与内容取 tertiary 这一组角色
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    formats.split(',').forEach { format ->
+                    if (showDanmakuBadge) {
+                        DanmakuStatusBadge(
+                            item = item,
+                            cachedCandidateCount = cachedCandidateCount,
+                        )
+                    }
+                    // 「有字幕」标签：M3 的 Badge，容器与内容取 tertiary 这一组角色
+                    subtitles.forEach { format ->
                         Badge(
                             containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         ) {
-                            Text(format.trim())
+                            Text(format)
                         }
                     }
                 }
@@ -447,6 +480,22 @@ private fun VideoRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.common_cd_more_actions))
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (cachedCandidateCount > 0 && video.episodeId == null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    R.string.folder_menu_pick_cached_candidates,
+                                    cachedCandidateCount,
+                                ),
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onPickCachedCandidates(video.id)
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.folder_menu_identify)) },
                     onClick = {
@@ -454,6 +503,25 @@ private fun VideoRow(
                         onIdentify(video.id)
                     },
                 )
+                if (video.episodeId == null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (video.matchState == MatchState.IGNORED) {
+                                        R.string.folder_menu_restore_auto
+                                    } else {
+                                        R.string.folder_menu_mark_ignored
+                                    },
+                                ),
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onToggleIgnored(video.id)
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -471,7 +539,80 @@ private fun VideoRow(
     }
 }
 
-private fun sizeSuffix(bytes: Long): String = if (bytes <= 0L) {
+/** 视频行内的极简弹幕状态角标，一眼区分缓存/匹配/待选/跳过/忽略。 */
+@Composable
+private fun DanmakuStatusBadge(
+    item: FolderVideoItem,
+    cachedCandidateCount: Int,
+) {
+    val file = item.file
+    val (label, containerColor, contentColor) = when {
+        file.episodeId != null && (item.cachedDanmakuCount ?: -1) > 0 -> Triple(
+            stringResource(R.string.folder_badge_danmaku_count, formatCompactCount(item.cachedDanmakuCount!!)),
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+
+        file.episodeId != null && item.cachedDanmakuCount == 0 -> Triple(
+            stringResource(R.string.folder_badge_danmaku_empty),
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        file.episodeId != null -> Triple(
+            stringResource(R.string.folder_badge_matched),
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+
+        cachedCandidateCount > 0 -> Triple(
+            stringResource(R.string.folder_badge_candidates_count, cachedCandidateCount),
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+
+        file.matchState == MatchState.AMBIGUOUS -> Triple(
+            stringResource(R.string.folder_badge_ambiguous),
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+
+        file.matchState == MatchState.NOT_FOUND -> Triple(
+            stringResource(R.string.folder_badge_not_found),
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        file.matchState == MatchState.SKIPPED_AUTO -> Triple(
+            stringResource(R.string.folder_badge_skipped_auto),
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        file.matchState == MatchState.IGNORED -> Triple(
+            stringResource(R.string.folder_badge_ignored),
+            MaterialTheme.colorScheme.surfaceContainerHighest,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        else -> return
+    }
+
+    Badge(
+        containerColor = containerColor,
+        contentColor = contentColor,
+    ) {
+        Text(label)
+    }
+}
+
+private fun formatCompactCount(count: Int): String = when {
+    count >= 10_000 -> "%.1fw".format(count / 10_000.0)
+    count >= 1_000 -> "%.1fk".format(count / 1_000.0)
+    else -> count.toString()
+}
+
+internal fun sizeSuffix(bytes: Long): String = if (bytes <= 0L) {
     ""
 } else {
     " · " + when {
