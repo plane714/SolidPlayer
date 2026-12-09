@@ -10,17 +10,18 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -50,6 +51,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.solidplayer.R
+import com.solidplayer.ui.common.ExpressiveGroupedCard
+import com.solidplayer.ui.common.ExpressiveGroupedSection
+import com.solidplayer.ui.common.expressiveReadableWidth
+import com.solidplayer.ui.theme.ExpressiveTheme
 
 /**
  * 媒体库需要的存储权限判定。
@@ -151,124 +156,171 @@ fun StorageAccessGate(content: @Composable () -> Unit) {
 }
 
 /**
- * 授权引导页：图标 + 标题 + 说明 + 主按钮。
+ * 授权引导页（M3 Expressive）：大圆角 Hero 图标 + 强调标题 + 分组要点卡片 + 胶囊主按钮。
  *
- * 早先是一张「标题 + 开关」的卡片。那个开关**永远是关的、点了也不会变** ——
- * 它只是借了开关的样子骗用户去点整张卡片，是个误导性控件。M3 的做法是：
- * 唯一的动作就是底部那个主按钮，说明文字只负责把「为什么需要、我们不会做什么」讲清楚。
- *
- * 仍然不走 Scaffold（这是唯一一个全屏页，edge-to-edge 下没人替它躲系统栏，自己让开）。
+ * 仍然不走 Scaffold（这是唯一一个全屏引导页，edge-to-edge 下自己用 `safeDrawingPadding()` 让开系统栏）；
+ * 支持横屏/小屏滚动与宽屏居中限宽，避免内容被挤压或过度拉宽。
  */
 @Composable
 private fun StorageAccessScreen(allFilesAccess: Boolean, onGrant: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .padding(horizontal = 24.dp, vertical = 24.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(72.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (allFilesAccess) {
-                        Icons.Filled.FolderOpen
-                    } else {
-                        Icons.Filled.VideoLibrary
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(36.dp),
+            Column(
+                modifier = Modifier
+                    .expressiveReadableWidth()
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Surface(
+                        shape = ExpressiveTheme.shapes.extraLargeIncreased,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(80.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (allFilesAccess) {
+                                    Icons.Filled.FolderOpen
+                                } else {
+                                    Icons.Filled.VideoLibrary
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(38.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.size(24.dp))
+
+                    Text(
+                        text = if (allFilesAccess) {
+                            stringResource(R.string.permission_title_all_files)
+                        } else {
+                            stringResource(R.string.permission_title_storage)
+                        },
+                        style = ExpressiveTheme.typography.headlineSmallEmphasized,
+                    )
+
+                    Spacer(modifier = Modifier.size(12.dp))
+
+                    Text(
+                        text = if (allFilesAccess) {
+                            stringResource(R.string.permission_desc_all_files)
+                        } else {
+                            stringResource(R.string.permission_desc_storage)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(modifier = Modifier.size(24.dp))
+
+                    ExpressiveGroupedSection {
+                        PermissionPointCard(
+                            index = 0,
+                            count = 2,
+                            icon = Icons.Filled.Check,
+                            badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            text = if (allFilesAccess) {
+                                stringResource(R.string.permission_point_all_files_usage)
+                            } else {
+                                stringResource(R.string.permission_point_storage_usage)
+                            },
+                        )
+                        PermissionPointCard(
+                            index = 1,
+                            count = 2,
+                            icon = Icons.Filled.Close,
+                            badgeColor = MaterialTheme.colorScheme.errorContainer,
+                            iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                            text = stringResource(R.string.permission_point_no_upload),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.size(16.dp))
+
+                Button(
+                    onClick = onGrant,
+                    shape = ExpressiveTheme.shapes.full,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Text(
+                        text = if (allFilesAccess) {
+                            stringResource(R.string.permission_action_open_settings)
+                        } else {
+                            stringResource(R.string.permission_action_grant)
+                        },
+                        style = ExpressiveTheme.typography.labelLargeEmphasized,
+                    )
+                }
+
+                Spacer(modifier = Modifier.size(8.dp))
+
+                Text(
+                    text = stringResource(R.string.permission_footer_auto_refresh),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
                 )
             }
         }
-
-        Spacer(modifier = Modifier.size(24.dp))
-
-        Text(
-            text = if (allFilesAccess) {
-                stringResource(R.string.permission_title_all_files)
-            } else {
-                stringResource(R.string.permission_title_storage)
-            },
-            style = MaterialTheme.typography.headlineSmall,
-        )
-
-        Spacer(modifier = Modifier.size(12.dp))
-
-        Text(
-            text = if (allFilesAccess) {
-                stringResource(R.string.permission_desc_all_files)
-            } else {
-                stringResource(R.string.permission_desc_storage)
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        Spacer(modifier = Modifier.size(16.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PermissionPoint(
-                icon = Icons.Filled.Check,
-                tint = MaterialTheme.colorScheme.primary,
-                text = if (allFilesAccess) {
-                    stringResource(R.string.permission_point_all_files_usage)
-                } else {
-                    stringResource(R.string.permission_point_storage_usage)
-                },
-            )
-            PermissionPoint(
-                icon = Icons.Filled.Close,
-                tint = MaterialTheme.colorScheme.error,
-                text = stringResource(R.string.permission_point_no_upload),
-            )
-        }
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Button(
-            onClick = onGrant,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                if (allFilesAccess) {
-                    stringResource(R.string.permission_action_open_settings)
-                } else {
-                    stringResource(R.string.permission_action_grant)
-                },
-            )
-        }
-
-        Spacer(modifier = Modifier.size(8.dp))
-
-        Text(
-            text = stringResource(R.string.permission_footer_auto_refresh),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
     }
 }
 
-/** 说明里的一条要点：图标 + 一句话。 */
+/** 说明里的一条要点卡片：圆形色调图标徽标 + 一句话。 */
 @Composable
-private fun PermissionPoint(icon: ImageVector, tint: Color, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.size(12.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-        )
+private fun PermissionPointCard(
+    index: Int,
+    count: Int,
+    icon: ImageVector,
+    badgeColor: Color,
+    iconTint: Color,
+    text: String,
+) {
+    ExpressiveGroupedCard(index = index, count = count) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = ExpressiveTheme.shapes.full,
+                color = badgeColor,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.size(14.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }

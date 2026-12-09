@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
@@ -34,6 +35,32 @@ internal val LocalOverlayColorScheme = staticCompositionLocalOf { DarkColors }
 /** 当前系统版本是否支持动态取色（Material You，Android 12+）。 */
 internal val supportsDynamicColor: Boolean
     get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+/**
+ * Material 3 Expressive 主题扩展令牌统一读取入口（与 [MaterialTheme] 并列使用）。
+ *
+ * 标准 M3 角色继续从 `MaterialTheme.colorScheme` / `MaterialTheme.shapes` / `MaterialTheme.typography` 读取；
+ * `material3 1.4.0` 稳定版中暂未公开的 M3E 扩展令牌统一从这里读取，避免各页面硬编码弹簧参数、圆角与字重：
+ * - [motion]：6 档官方对齐弹簧规范（[SolidPlayerMotion]）
+ * - [shapes]：增强大圆角与分组列表卡片圆角（[ExpressiveShapes]）
+ * - [typography]：15 档 Emphasized 强调字体（[ExpressiveTypography]）
+ */
+object ExpressiveTheme {
+    val motion: SolidPlayerMotion
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalSolidPlayerMotion.current
+
+    val shapes: ExpressiveShapes
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalExpressiveShapes.current
+
+    val typography: ExpressiveTypography
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalExpressiveTypography.current
+}
 
 /**
  * 应用主题。
@@ -89,7 +116,12 @@ fun SolidPlayerTheme(
         window.setBackgroundDrawable(colorScheme.background.toArgb().toDrawable())
     }
 
-    CompositionLocalProvider(LocalOverlayColorScheme provides overlayScheme) {
+    CompositionLocalProvider(
+        LocalOverlayColorScheme provides overlayScheme,
+        LocalSolidPlayerMotion provides ExpressiveMotion,
+        LocalExpressiveShapes provides SolidPlayerExpressiveShapes,
+        LocalExpressiveTypography provides SolidPlayerExpressiveTypography,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SolidPlayerTypography,
