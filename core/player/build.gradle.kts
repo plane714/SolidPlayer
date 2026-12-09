@@ -29,6 +29,7 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.ui)
     implementation(libs.ass.media)
+    implementation(libs.ass.kt)
 
     testImplementation(libs.junit)
 }

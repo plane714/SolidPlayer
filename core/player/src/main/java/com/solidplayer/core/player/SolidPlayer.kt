@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -21,7 +22,6 @@ import io.github.peerless2012.ass.media.AssHandler
 import io.github.peerless2012.ass.media.AssHandlerConfig
 import io.github.peerless2012.ass.media.factory.AssRenderersFactory
 import io.github.peerless2012.ass.media.type.AssRenderType
-import io.github.peerless2012.ass.media.widget.AssSubtitleView
 
 /** 一条可选字幕轨道（涵盖视频容器内嵌轨与同目录外挂字幕文件）。 */
 data class SubtitleTrackOption(
@@ -75,6 +75,24 @@ class SolidPlayer(context: Context) {
 
     private var lastLoadedRequest: LoadedMediaRequest? = null
 
+    private val assRefreshListener = object : Player.Listener {
+        override fun onTracksChanged(tracks: Tracks) {
+            if (!player.isPlaying && isAssOverlayActive()) {
+                refreshAssFrame()
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (!player.isPlaying && isAssOverlayActive()) {
+                refreshAssFrame()
+            }
+        }
+    }
+
     val player: ExoPlayer = run {
         val dataSourceFactory = DefaultDataSource.Factory(appContext)
         val extractorsFactory = DefaultExtractorsFactory()
@@ -89,7 +107,10 @@ class SolidPlayer(context: Context) {
             // 拔耳机自动暂停，避免外放尴尬
             .setHandleAudioBecomingNoisy(true)
             .build()
-            .also { assHandler.init(it) }
+            .also {
+                assHandler.init(it)
+                it.addListener(assRefreshListener)
+            }
     }
 
     /** 弹幕引擎订阅的时钟 */
@@ -104,19 +125,11 @@ class SolidPlayer(context: Context) {
      *
      * 调用方应将其放置在与视频画面严格等比对齐的容器内（位于 `SubtitleView` 同级或之上、`DanmakuView` 之下）。
      */
-    fun createAssSubtitleView(context: Context): View = AssSubtitleView(context, assHandler).apply {
-        isClickable = false
-        isFocusable = false
-        // 同步画框实际宽高到 AssHandler.surfaceSize：防止 updateTrack() 早于 ExoPlayer 的
-        // onSurfaceSizeChanged 到达时把 frameSize 覆写成 0x0。
-        addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val w = right - left
-            val h = bottom - top
-            if (w > 0 && h > 0) {
-                assHandler.onSurfaceSizeChanged(w, h)
-            }
-        }
-    }
+    fun createAssSubtitleView(context: Context): View = AssSubtitleOverlayView(
+        context = context,
+        assHandler = assHandler,
+        currentPositionUs = { player.currentPosition.coerceAtLeast(0L) * 1000L },
+    )
 
     /**
      * 主动请求 ASS 叠加层按当前播放位置刷新一帧。
@@ -295,6 +308,7 @@ class SolidPlayer(context: Context) {
 
     fun release() {
         clock.release()
+        player.removeListener(assRefreshListener)
         assHandler.release()
         player.release()
     }

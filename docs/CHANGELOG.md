@@ -7,6 +7,16 @@
 
 ---
 
+## 0.5.27（versionCode 38）· 2026-12-09
+
+### 修复与变更
+
+- **修复 ASS 字幕在暂停态切换横竖屏时位置不更新的问题**：
+  - 在 `:core:player` 显式声明已缓存的 `ass-kt` 依赖，新增自定义 `AssSubtitleOverlayView`（替代 `ass-media` 内置 `AssSubtitleView`），在 `onSizeChanged` / `onAttachedToWindow` 同步画框尺寸后立即按当前播放位置触发重绘，并在异步帧返回前按旧帧自身渲染尺寸做等比缩放过渡，消除暂停切横屏后字幕停留在旧竖屏位置或左上角闪烁的现象。
+  - 新增 `AssLatestRenderMailbox` 在后台渲染忙时合并中间请求并保留终态，避免多轮布局或暂停态连续 seek/切轨丢帧；在 `SolidPlayer` 补齐暂停态 `onTracksChanged` / `onPositionDiscontinuity` 刷新监听，并新增 `AssSubtitleOverlayTest`（5 例）覆盖颜色转换、绘制缩放与邮箱合并逻辑。
+
+---
+
 ## 0.5.26（versionCode 37）· 2026-12-09
 
 ### 修复与变更
