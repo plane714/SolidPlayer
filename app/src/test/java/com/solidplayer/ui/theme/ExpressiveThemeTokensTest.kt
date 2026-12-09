@@ -2,6 +2,7 @@ package com.solidplayer.ui.theme
 
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +41,14 @@ class ExpressiveThemeTokensTest {
 
         assertTrue(fastEffects.stiffness > defaultEffects.stiffness)
         assertTrue(defaultEffects.stiffness > slowEffects.stiffness)
+    }
+
+    @Test
+    fun noOvershootSpatialSpecIsCriticallyDampedAtDefaultStiffness() {
+        val spec = ExpressiveMotion.noOvershootSpatialSpec<IntOffset>() as SpringSpec<IntOffset>
+        assertEquals(SolidPlayerMotion.NO_OVERSHOOT_SPATIAL_DAMPING, spec.dampingRatio, 0f)
+        assertEquals(1.0f, spec.dampingRatio, 0f)
+        assertEquals(SolidPlayerMotion.DEFAULT_SPATIAL_STIFFNESS, spec.stiffness, 0f)
     }
 
     @Test

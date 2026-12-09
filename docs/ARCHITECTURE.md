@@ -282,8 +282,8 @@ Signature = Base64( SHA256( AppId + Timestamp + Path + AppSecret ) )
 2. **手势与控件**：
    - 单击切控制栏显隐（3.5s 自动隐藏）、双击暂停/播放、长按 3 倍速、横滑调进度（满屏 ≈ 90s）统一在同一个 `awaitEachGesture` 内判定；侧边设置面板打开时停用画面手势层。
    - 底部控制栏支持原地「下一集」换源（`switchEpisode()`）、倍速/字幕菜单（勾选态）、右下角两态全屏按钮（`FOLLOW` ↔ `LANDSCAPE`；其中 `FOLLOW` 使用 `SCREEN_ORIENTATION_UNSPECIFIED`，严格尊重系统旋转锁定）。
-3. **返回交互与优先级链（0.5.15）**：
-   - `AndroidManifest.xml` 显式启用 `enableOnBackInvokedCallback="true"`，`NavHost` 全局声明线性跟手滑动的预测性返回转场（兼容 `SurfaceView` 位移不穿透），返回后借助 Navigation `SaveableStateProvider` 自动恢复文件列表滚动与顶栏折叠状态。
+3. **返回交互与双路径转场（0.5.15 / 导航转场统一升级）**：
+   - `AndroidManifest.xml` 显式启用 `enableOnBackInvokedCallback="true"`，`NavHost` 按路由区分两套转场策略：涉及播放页（`Routes.PLAYER`）保持无过冲纯位移推拉与线性跟手整页横滑（守住 `SurfaceView` 不参与透明/缩放合成的不变量）；普通 Compose 路由（含拆分为独立子路由并共享 `SettingsViewModel` 的设置二级页）统一走 M3E Shared Axis X 转场与微缩/微移/延迟淡出预测性返回，返回后借助 Navigation `SaveableStateProvider` 自动恢复滚动与顶栏折叠状态。
    - 播放页内部 `BackHandler` 优先级：收起弹幕设置面板 → 退出横屏全屏 → 返回上一页（控制栏不拦截，下拉菜单由 Compose Popup 自行响应返回）。
 4. **系统媒体控件与生命周期（0.5.7）**：
    - `PlaybackMediaSession` 挂载 `MediaSession` 与媒体通知（快退 15s / 播放暂停 / 快进 15s，经 `PlaybackActionReceiver` 回传）；Android 13+ 首次进入播放页时请求 `POST_NOTIFICATIONS`。

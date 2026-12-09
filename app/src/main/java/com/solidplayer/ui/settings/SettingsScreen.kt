@@ -1,12 +1,8 @@
 package com.solidplayer.ui.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,7 +61,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,16 +99,27 @@ import kotlin.math.roundToInt
 private const val APPLY_URL = "https://www.dandanplay.com/open.html"
 
 /**
- * 设置页内的「二级页面」。
+ * 设置页二级子页标识。
  *
- * 一级页面是一张菜单列表（外观 / 字幕 / 弹幕 / 弹弹play 凭据 / 缓存），点进去才展开具体设置。
- * 用本地状态做二级页而不是引入导航路由：设置页内部层级很浅，一个 `when` 就够，
- * 还免去了「返回键」与导航栈同步的麻烦（见 [SettingsScreen] 里的 BackHandler）。
+ * 拆成独立导航路由后，每个子页拥有各自的 `Scaffold`、滚动状态与返回栈条目，
+ * 系统返回键与 Android 13+ 预测性返回手势均可直接由 `NavHost` 跟手预览驱动。
  */
-private enum class SettingsPage { ROOT, APPEARANCE, SUBTITLE, DANMAKU, CREDENTIALS, CACHE, THUMBNAIL_CACHE }
+enum class SettingsSection {
+    APPEARANCE,
+    SUBTITLE,
+    DANMAKU,
+    CREDENTIALS,
+    CACHE,
+    THUMBNAIL_CACHE;
+
+    companion object {
+        fun fromRouteArg(raw: String?): SettingsSection? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
 
 /**
- * 软件设置页（Material 3 Expressive 分组列表 + 弹簧动效 + 宽屏响应式限宽）。
+ * 软件设置一级菜单页（Material 3 Expressive 分组列表 + 宽屏响应式限宽）。
  *
  * 一级菜单按产品要求收敛为两类核心偏好：
  *   1. 外观 / 字幕 / 弹幕 —— 主题模式、默认字幕语言与样式、全部弹幕参数；
@@ -123,31 +129,79 @@ private enum class SettingsPage { ROOT, APPEARANCE, SUBTITLE, DANMAKU, CREDENTIA
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onOpenSection: (SettingsSection) -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            MediumTopAppBar(
+                title = { Text(stringResource(R.string.common_settings)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_cd_back),
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .expressiveReadableWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                SettingsRoot(
+                    state = state,
+                    onOpenAppearance = { onOpenSection(SettingsSection.APPEARANCE) },
+                    onOpenSubtitle = { onOpenSection(SettingsSection.SUBTITLE) },
+                    onOpenDanmaku = { onOpenSection(SettingsSection.DANMAKU) },
+                    onOpenCredentials = { onOpenSection(SettingsSection.CREDENTIALS) },
+                    onOpenCache = { onOpenSection(SettingsSection.CACHE) },
+                    onOpenThumbnailCache = { onOpenSection(SettingsSection.THUMBNAIL_CACHE) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 软件设置二级子页（与一级菜单共享同一个 [SettingsViewModel]）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsDetailScreen(
+    section: SettingsSection,
+    onBack: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val uriHandler = LocalUriHandler.current
-    val motion = ExpressiveTheme.motion
 
-    var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
-
-    // 二级菜单（外观 / 字幕 / 弹幕 / 凭据 / 缓存）里，系统返回手势 / 返回键应先回到一级菜单，
-    // 而不是直接把设置页 pop 掉退回文件夹列表。只有停在一级菜单时才把返回交给导航栈。
-    BackHandler(enabled = page != SettingsPage.ROOT) {
-        page = SettingsPage.ROOT
-    }
-
-    // asString() 是 @Composable，先在组合里取好 String，副作用里直接用
+    // 一次性提示：**先消费、再显示**（与 FolderListScreen / FolderDetailScreen 一致）。
+    // `UiText.asString()` 是 @Composable，先在组合里取好 String，副作用里直接用。
     val hintText = state.hint?.asString()
     LaunchedEffect(state.hint) {
-        if (hintText != null) {
-            snackbarHostState.showSnackbar(hintText)
-            viewModel.consumeHint()
-        }
+        val text = hintText ?: return@LaunchedEffect
+        viewModel.consumeHint()
+        snackbarHostState.showSnackbar(text)
     }
 
-    // 顶栏随内容滚动折叠；一级菜单与二级页共用一个顶栏，标题随页面切换按效果弹簧淡入淡出
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
@@ -155,34 +209,20 @@ fun SettingsScreen(
         topBar = {
             MediumTopAppBar(
                 title = {
-                    AnimatedContent(
-                        targetState = page,
-                        transitionSpec = {
-                            fadeIn(animationSpec = motion.defaultEffectsSpec()) togetherWith
-                                fadeOut(animationSpec = motion.defaultEffectsSpec())
+                    Text(
+                        when (section) {
+                            SettingsSection.APPEARANCE -> stringResource(R.string.settings_appearance_title)
+                            SettingsSection.SUBTITLE -> stringResource(R.string.subtitle_title)
+                            SettingsSection.DANMAKU -> stringResource(R.string.danmaku_title)
+                            SettingsSection.CREDENTIALS -> stringResource(R.string.settings_credentials_title)
+                            SettingsSection.CACHE -> stringResource(R.string.settings_danmaku_cache_title)
+                            SettingsSection.THUMBNAIL_CACHE ->
+                                stringResource(R.string.settings_thumbnail_cache_title)
                         },
-                        label = "SettingsTopBarTitle",
-                    ) { target ->
-                        Text(
-                            when (target) {
-                                SettingsPage.ROOT -> stringResource(R.string.common_settings)
-                                SettingsPage.APPEARANCE -> stringResource(R.string.settings_appearance_title)
-                                SettingsPage.SUBTITLE -> stringResource(R.string.subtitle_title)
-                                SettingsPage.DANMAKU -> stringResource(R.string.danmaku_title)
-                                SettingsPage.CREDENTIALS -> stringResource(R.string.settings_credentials_title)
-                                SettingsPage.CACHE -> stringResource(R.string.settings_danmaku_cache_title)
-                                SettingsPage.THUMBNAIL_CACHE ->
-                                    stringResource(R.string.settings_thumbnail_cache_title)
-                            },
-                        )
-                    }
+                    )
                 },
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            if (page == SettingsPage.ROOT) onBack() else page = SettingsPage.ROOT
-                        },
-                    ) {
+                    IconButton(onClick = onBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.common_cd_back),
@@ -194,115 +234,85 @@ fun SettingsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        // 二级页切换：M3E 弹簧驱动的 shared axis X —— 位移走 spatial 弹簧、淡入淡出走 effects 弹簧。
-        // 每个页面各自持有滚动状态（rememberScrollState 跟着 targetState 走），
-        // 否则从长页面滚到一半切到短页面时会停在半空。
-        AnimatedContent(
-            targetState = page,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
-            transitionSpec = {
-                val sign = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                (slideInHorizontally(animationSpec = motion.defaultSpatialSpec()) { it / 4 * sign } +
-                    fadeIn(animationSpec = motion.defaultEffectsSpec()))
-                    .togetherWith(
-                        slideOutHorizontally(animationSpec = motion.defaultSpatialSpec()) { -it / 4 * sign } +
-                            fadeOut(animationSpec = motion.defaultEffectsSpec()),
-                    )
-                    .using(SizeTransform(clip = false))
-            },
-            label = "SettingsPageTransition",
-        ) { target ->
-            Box(
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-                contentAlignment = Alignment.TopCenter,
+                    .expressiveReadableWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .expressiveReadableWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    when (target) {
-                        SettingsPage.ROOT -> SettingsRoot(
-                            state = state,
-                            onOpenAppearance = { page = SettingsPage.APPEARANCE },
-                            onOpenSubtitle = { page = SettingsPage.SUBTITLE },
-                            onOpenDanmaku = { page = SettingsPage.DANMAKU },
-                            onOpenCredentials = { page = SettingsPage.CREDENTIALS },
-                            onOpenCache = { page = SettingsPage.CACHE },
-                            onOpenThumbnailCache = { page = SettingsPage.THUMBNAIL_CACHE },
-                        )
+                when (section) {
+                    SettingsSection.APPEARANCE -> AppearanceSettingsSection(
+                        themePrefs = state.themePrefs,
+                        onModeChange = viewModel::setThemeMode,
+                        onDynamicColorChange = viewModel::setDynamicColor,
+                    )
 
-                        SettingsPage.APPEARANCE -> AppearanceSettingsSection(
-                            themePrefs = state.themePrefs,
-                            onModeChange = viewModel::setThemeMode,
-                            onDynamicColorChange = viewModel::setDynamicColor,
-                        )
+                    SettingsSection.SUBTITLE -> SubtitleSettingsSection(
+                        subtitlePrefs = state.subtitlePrefs,
+                        onDefaultLanguageChange = viewModel::setDefaultLanguage,
+                        onAssNativeStyleChange = viewModel::setAssNativeStyleEnabled,
+                        onTextSizeChange = viewModel::setSubtitleTextSizeSp,
+                        onOutlineChange = viewModel::setSubtitleOutlineEnabled,
+                        onCommitStyle = viewModel::persistSubtitleStyle,
+                        onReset = viewModel::resetSubtitleStyle,
+                    )
 
-                        SettingsPage.SUBTITLE -> SubtitleSettingsSection(
-                            subtitlePrefs = state.subtitlePrefs,
-                            onDefaultLanguageChange = viewModel::setDefaultLanguage,
-                            onAssNativeStyleChange = viewModel::setAssNativeStyleEnabled,
-                            onTextSizeChange = viewModel::setSubtitleTextSizeSp,
-                            onOutlineChange = viewModel::setSubtitleOutlineEnabled,
-                            onCommitStyle = viewModel::persistSubtitleStyle,
-                            onReset = viewModel::resetSubtitleStyle,
-                        )
+                    SettingsSection.DANMAKU -> DanmakuSettingsSection(
+                        prefs = state.danmakuPrefs,
+                        onToggle = viewModel::setDanmakuEnabled,
+                        onAutoIdentifyModeChange = viewModel::setAutoIdentifyMode,
+                        onSkipNonAnimeChange = viewModel::setSkipNonAnimeAutoIdentify,
+                        onAlphaChange = viewModel::setAlphaPercent,
+                        onTextScaleChange = viewModel::setTextScalePercent,
+                        onScrollSecondsChange = viewModel::setScrollSeconds,
+                        onStrokeWidthChange = viewModel::setStrokeWidthDp,
+                        onDisplayAreaChange = viewModel::setDisplayAreaPercent,
+                        onCommitStyle = viewModel::persistDanmakuStyle,
+                        onApplyBlockRules = viewModel::applyBlockRules,
+                        onReset = viewModel::resetDanmakuStyle,
+                    )
 
-                        SettingsPage.DANMAKU -> DanmakuSettingsSection(
-                            prefs = state.danmakuPrefs,
-                            onToggle = viewModel::setDanmakuEnabled,
-                            onAutoIdentifyModeChange = viewModel::setAutoIdentifyMode,
-                            onSkipNonAnimeChange = viewModel::setSkipNonAnimeAutoIdentify,
-                            onAlphaChange = viewModel::setAlphaPercent,
-                            onTextScaleChange = viewModel::setTextScalePercent,
-                            onScrollSecondsChange = viewModel::setScrollSeconds,
-                            onStrokeWidthChange = viewModel::setStrokeWidthDp,
-                            onDisplayAreaChange = viewModel::setDisplayAreaPercent,
-                            onCommitStyle = viewModel::persistDanmakuStyle,
-                            onApplyBlockRules = viewModel::applyBlockRules,
-                            onReset = viewModel::resetDanmakuStyle,
-                        )
+                    SettingsSection.CREDENTIALS -> CredentialsSection(
+                        state = state,
+                        applyUrl = APPLY_URL,
+                        onApply = { uriHandler.openUri(APPLY_URL) },
+                        onAppIdChange = viewModel::onAppIdChange,
+                        onAppSecretChange = viewModel::onAppSecretChange,
+                        onToggleSecretVisible = viewModel::toggleSecretVisible,
+                        onTestConnection = viewModel::testConnection,
+                        onSave = viewModel::save,
+                        onAskClear = viewModel::askClear,
+                    )
 
-                        SettingsPage.CREDENTIALS -> CredentialsSection(
-                            state = state,
-                            applyUrl = APPLY_URL,
-                            onApply = { uriHandler.openUri(APPLY_URL) },
-                            onAppIdChange = viewModel::onAppIdChange,
-                            onAppSecretChange = viewModel::onAppSecretChange,
-                            onToggleSecretVisible = viewModel::toggleSecretVisible,
-                            onTestConnection = viewModel::testConnection,
-                            onSave = viewModel::save,
-                            onAskClear = viewModel::askClear,
-                        )
+                    SettingsSection.CACHE -> CacheSection(
+                        stats = state.cacheStats,
+                        clearing = state.clearingCache,
+                        notFoundCount = state.notFoundCount,
+                        clearingNotFound = state.clearingNotFound,
+                        onRefresh = viewModel::refreshCacheStats,
+                        onClear = viewModel::askClearCache,
+                        onResetNotFound = viewModel::clearNotFoundNegativeCache,
+                    )
 
-                        SettingsPage.CACHE -> CacheSection(
-                            stats = state.cacheStats,
-                            clearing = state.clearingCache,
-                            notFoundCount = state.notFoundCount,
-                            clearingNotFound = state.clearingNotFound,
-                            onRefresh = viewModel::refreshCacheStats,
-                            onClear = viewModel::askClearCache,
-                            onResetNotFound = viewModel::clearNotFoundNegativeCache,
-                        )
-
-                        SettingsPage.THUMBNAIL_CACHE -> ThumbnailCacheSection(
-                            stats = state.thumbnailStats,
-                            clearing = state.clearingThumbnailCache,
-                            onRefresh = viewModel::refreshThumbnailStats,
-                            onClear = viewModel::askClearThumbnailCache,
-                        )
-                    }
+                    SettingsSection.THUMBNAIL_CACHE -> ThumbnailCacheSection(
+                        stats = state.thumbnailStats,
+                        clearing = state.clearingThumbnailCache,
+                        onRefresh = viewModel::refreshThumbnailStats,
+                        onClear = viewModel::askClearThumbnailCache,
+                    )
                 }
             }
         }
     }
 
-    if (state.confirmClear) {
+    if (section == SettingsSection.CREDENTIALS && state.confirmClear) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClear,
             title = { Text(stringResource(R.string.settings_credentials_clear_title)) },
@@ -325,7 +335,7 @@ fun SettingsScreen(
         )
     }
 
-    if (state.confirmClearCache) {
+    if (section == SettingsSection.CACHE && state.confirmClearCache) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearCache,
             title = { Text(stringResource(R.string.settings_danmaku_cache_clear_title)) },
@@ -357,7 +367,7 @@ fun SettingsScreen(
         )
     }
 
-    if (state.confirmClearThumbnailCache) {
+    if (section == SettingsSection.THUMBNAIL_CACHE && state.confirmClearThumbnailCache) {
         AlertDialog(
             onDismissRequest = viewModel::dismissClearThumbnailCache,
             title = { Text(stringResource(R.string.settings_thumbnail_cache_clear_title)) },

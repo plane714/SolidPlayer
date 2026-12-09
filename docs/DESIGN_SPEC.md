@@ -77,11 +77,12 @@
 | 按钮与输入 | `Button`、`FilledTonalButton`、`ElevatedButton`、`OutlinedButton`、`TextButton`、`IconButton`、`FilledIconButton`、`FilledTonalIconButton`、`OutlinedIconButton`、`SingleChoiceSegmentedButtonRow`、`MultiChoiceSegmentedButtonRow`、`SegmentedButton`、`Slider`、`Switch`、`RadioButton`、`OutlinedTextField` | `ButtonGroup`、`ToggleButton`、`SplitButtonLayout`、`FloatingToolbar`、`FloatingActionButtonMenu`、`VerticalSlider` |
 | 反馈与容器 | `Card`、`ElevatedCard`、`OutlinedCard`、`Surface`、`ListItem`、`Badge`、`BadgedBox`、`AlertDialog`、`ModalBottomSheet`、`DropdownMenu`、`SnackbarHost`、`PullToRefreshBox`、`LinearProgressIndicator`、`CircularProgressIndicator`、`Carousel` | `LoadingIndicator`、`ContainedLoadingIndicator`、`LinearWavyProgressIndicator`、`CircularWavyProgressIndicator` |
 
-**项目内 6 档标准弹簧令牌**（定义于 `ui/theme/Motion.kt`，由 `ExpressiveTheme.motion` 暴露，单测 `ExpressiveThemeTokensTest` 守护）：
+**项目内标准弹簧令牌**（定义于 `ui/theme/Motion.kt`，由 `ExpressiveTheme.motion` 暴露，单测 `ExpressiveThemeTokensTest` 守护；含 6 档官方对齐 M3E 令牌 + 1 档全屏推拉专用的 `noOvershootSpatial`）：
 
 | 令牌 | 参数 | 典型用途 |
 |---|---|---|
-| `defaultSpatial` | `spring(dampingRatio = 0.8f, stiffness = 380f)` | 页面切换、面板滑入滑出、卡片展开 |
+| `defaultSpatial` | `spring(dampingRatio = 0.8f, stiffness = 380f)` | 普通页面 Shared Axis X 切换、面板滑入滑出、卡片展开 |
+| `noOvershootSpatial` | `spring(dampingRatio = 1.0f, stiffness = 380f)` | 播放页全屏贴边推拉转场（临界阻尼无过冲，防止边缘露出底色缝） |
 | `fastSpatial` | `spring(dampingRatio = 0.6f, stiffness = 800f)` | 轻快微交互、小型图标/状态弹动 |
 | `slowSpatial` | `spring(dampingRatio = 0.8f, stiffness = 200f)` | 大范围容器过渡 |
 | `defaultEffects` | `spring(dampingRatio = 1.0f, stiffness = 1600f)` | 透明度/颜色过渡（无过冲） |
@@ -99,7 +100,8 @@
 3. **保留 `FolderRow` 性能与手势不变量**：首页文件夹行刻意不改用重量级 `ListItem`，保持轻量节点结构、分隔线 `drawBehind` 与自研 `awaitPressIntent` / `dragUntilUp` 拖拽手势。
 4. **保留 `PlayerScreen` 深色浮层与 `SurfaceView` 转场不变量**：
    - 播放页整体包裹 `MaterialTheme(colorScheme = LocalOverlayColorScheme.current)`，不受应用浅色模式影响；
-   - 进入/退出播放页与预测性返回必须保持位移转场，**禁止改回淡入淡出或缩放**，否则 `SurfaceView` 会穿透半透明/缩放图层；
+   - 涉及播放页的进出转场必须保持无过冲纯位移（`noOvershootSpatial` 贴边推拉），预测性返回保持线性跟手纯位移，**禁止改回淡入淡出或缩放**，否则 `SurfaceView` 会穿透半透明/缩放图层；
+   - 其余普通 Compose 路由（媒体库首页、文件夹详情、设置一级菜单、设置二级子页）统一采用 M3E Shared Axis X 转场，预测性返回采用 M3 微缩（`0.88f`）+ 微移 + 尾段淡出，与底层页轻移淡入建立统一空间层次；
    - 缩略图时长角标与画面叠加文字维持深色半透明底 + 白字对比度语义。
 5. **宽屏与多模式自检**：每次 UI 改动后，必须核对浅色模式、深色模式、动态取色开/关，以及竖屏/横屏/宽屏（640dp 限宽）下的排版与触控热区。
 6. **文案必须资源化**：`app` 模块新增界面文字与无障碍描述统一写入 `app/src/main/res/values/strings.xml`，禁止硬编码中文文案。

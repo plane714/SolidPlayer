@@ -7,6 +7,18 @@
 
 ---
 
+## 0.5.24（versionCode 35）· 2026-12-09
+
+### 变更
+
+- **统一 M3E 页面转场与预测性返回体验**：
+  - 在 `Motion.kt` 新增 `noOvershootSpatialSpec()`（临界阻尼 `1.0f` / 刚度 `380f`），用于播放页全屏贴边推拉转场，替代 `AppNav.kt` 中硬编码的 `tween` 补间。
+  - `AppNav.kt` 按路由分流转场策略：普通 Compose 路由（媒体库首页、文件夹详情、设置一级/二级页）统一走 M3E Shared Axis X 转场，预测性返回采用 M3 微缩（`0.88f`）+ 微移 + 尾段淡出与底层轻移淡入；涉及播放页（`Routes.PLAYER`）保留无过冲纯位移与线性跟手整页横滑，守住 `SurfaceView` 不穿透不变量。
+  - 将设置二级子页拆分为独立导航子路由 `settings/{section}`（`SettingsDetailScreen`，与一级页共享 `SettingsViewModel`），打通全设置模块的预测性返回跟手预览与独立滚动状态。
+  - 补齐 `ExpressiveThemeTokensTest` 与 `SettingsRouteTest` 单元测试，并同步更新 `DESIGN_SPEC.md` 与 `ARCHITECTURE.md`。
+
+---
+
 ## 0.5.20（versionCode 31）· 2026-12-08
 
 ### 新增

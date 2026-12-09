@@ -47,6 +47,15 @@ data class SolidPlayerMotion(
     fun <T> defaultSpatialSpec(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
         springSpec(defaultSpatialDamping, defaultSpatialStiffness, visibilityThreshold)
 
+    /**
+     * 无过冲标准空间弹簧（临界阻尼 1.0 / 刚度 380）。
+     *
+     * 专用于全屏贴边推拉转场（如包含 `SurfaceView` 的播放页进出），
+     * 避免弹性过冲在屏幕边缘露出底色缝。
+     */
+    fun <T> noOvershootSpatialSpec(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
+        springSpec(NO_OVERSHOOT_SPATIAL_DAMPING, defaultSpatialStiffness, visibilityThreshold)
+
     /** 快速空间运动弹簧（阻尼 0.6 / 刚度 800）。 */
     fun <T> fastSpatialSpec(visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
         springSpec(fastSpatialDamping, fastSpatialStiffness, visibilityThreshold)
@@ -80,6 +89,7 @@ data class SolidPlayerMotion(
     companion object {
         // 与 androidx.compose.material3.tokens.ExpressiveMotionTokens (material3 1.4.0) 逐项一致
         const val DEFAULT_SPATIAL_DAMPING = 0.8f
+        const val NO_OVERSHOOT_SPATIAL_DAMPING = 1.0f
         const val DEFAULT_SPATIAL_STIFFNESS = 380f
         const val FAST_SPATIAL_DAMPING = 0.6f
         const val FAST_SPATIAL_STIFFNESS = 800f
