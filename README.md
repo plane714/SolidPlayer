@@ -52,7 +52,7 @@ SolidPlayer 是一款**纯本地**的 Android 番剧播放器：把设备里的�
 
 ## 下载
 
-前往 [**Releases**](https://github.com/plane714/SolidPlayer/releases/latest) 下载最新的 `solidplayer-<version>-release.apk`（通用包，Android 7.0+ / `minSdk 24`）。
+前往 [**Releases**](https://github.com/plane714/SolidPlayer/releases/latest) 下载最新的 `solidplayer-<version>-release.apk`（`arm64-v8a`，Android 7.0+ / `minSdk 24`）。
 
 首次使用：在「设置 → 弹弹play 凭据」填入你在[弹弹play 开放平台](https://www.dandanplay.com/open.html)申请的 `AppId` 与 `AppSecret`；未配置时仍可正常扫描、搜索与播放本地视频。
 

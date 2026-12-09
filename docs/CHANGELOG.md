@@ -7,6 +7,18 @@
 
 ---
 
+## 0.5.25（versionCode 36）· 2026-12-09
+
+### 变更
+
+- **普通页面预测性返回升级为悬浮小窗缩放预览**：
+  - `AppNav.kt` 新增 `PredictiveBackPageContainer`（仅在 `graphicsLayer` 与 `drawWithContent` 阶段读取动画状态，拖动过程零重组），普通 Compose 路由（媒体库首页、文件夹详情、设置一级/二级页）侧滑时居中微缩至 `0.80f` + 1/25 屏微移，并在前 25% 进度快速显现 `32.dp` 大圆角、`16.dp` 投影与 `outlineVariant` 细描边，预览期间保持实体不虚化、松手提交尾段平滑淡出；底层页由 `1.03f` 归位并褪去 `0.28f` 暗色遮罩。
+  - 播放页继续保持 `SurfaceView` 安全纯位移与线性跟手横滑；补齐 `PredictiveBackPolicyTest`（3 例），并同步更新 `DESIGN_SPEC.md` 与 `ARCHITECTURE.md`。
+- **发布包架构锁定 `arm64-v8a`**：
+  - `app/build.gradle.kts` 通过 `defaultConfig.ndk.abiFilters` 锁定仅打包 `arm64-v8a` 以显著减小引入 `ass-media`（`libass`）后的安装包体积，并同步更新 `AGENTS.md`、`README.md` 与 `docs/DEVELOPMENT.md`。
+
+---
+
 ## 0.5.24（versionCode 35）· 2026-12-09
 
 ### 变更

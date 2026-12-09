@@ -20,6 +20,7 @@
 - **JDK 17**：`$env:JAVA_HOME = 'E:\study\jdk17'`（路径禁止包含空格）
 - **Gradle 离线缓存**：`$env:GRADLE_USER_HOME = 'E:\0files\gradle-home'`，日常构建与单测附带 `--offline`（`.\gradlew.bat test --offline`）
 - **发版脚本约束**：`scripts/build-release-and-publish.ps1` **必须保持 UTF-8 with BOM**，否则 Windows PowerShell 5.1 按 ANSI 读取中文注释会报错；除批处理外，其余文本文件保持 **LF** 换行（见 `.gitattributes`）。
+- **目标架构锁定 `arm64-v8a`**：因项目已引入原生 `libass`（`ass-media`），`app/build.gradle.kts` 通过 `defaultConfig.ndk.abiFilters` 锁定以后**只打包 `arm64-v8a`**（输出仍为标准 `app-release.apk`）。后续发版、升级依赖或调整构建配置时须保持仅打包 `arm64-v8a`，不再打全架构通用包，也不要叠加 `splits.abi`。
 
 ## 三、文档单一事实来源（SSOT）索引
 

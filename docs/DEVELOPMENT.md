@@ -70,7 +70,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-release-an
 > - **每次迭代版本号必提交仓库**：每次递增 `versionName` / `versionCode`（含运行发版脚本）后，必须同步更新 `docs/CHANGELOG.md` 并提交一次本地 Git 仓库，确保每个版本在 Git 历史中均有对应记录。
 > - `scripts/build-release-and-publish.ps1` **必须保存为 UTF-8 with BOM**，否则 Windows PowerShell 5.1 按 ANSI 解析中文注释会报语法错误。
 > - **固定发布签名**：根目录 `solidplayer-release.jks` 与 `keystore.properties`（均已在 `.gitignore` 排除）用于保持覆盖安装签名一致；缺失时自动回退 debug 签名。**务必做好本机外备份**。
-> - **通用包 vs 单 ABI 包**：默认输出通用 APK；仅当显式传入 `-PtargetAbi=arm64-v8a` 时启用 `splits.abi`（注意 `-Pandroid.injected.build.abi` 在 AGP 9 已失效，且本项目 native so 极少，单 ABI 仅小约 127 KB）。
+> - **目标架构固定 `arm64-v8a`**：因引入 `ass-media` 原生 `libass` 库，`app/build.gradle.kts` 已通过 `defaultConfig.ndk.abiFilters` 锁定仅打包 `arm64-v8a`（输出仍为标准 `app-release.apk`，与发版脚本直接兼容，勿再配置互斥的 `splits.abi`）。
 > - **核验包内改动不要只看文件大小**：zip 对齐填充可能吸收数百字节差异，应对比版本号、manifest 或 dex CRC。
 
 ### 2.3 重新生成 M3 静态配色脚本

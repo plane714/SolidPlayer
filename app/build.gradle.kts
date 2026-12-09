@@ -25,8 +25,14 @@ android {
         applicationId = "com.solidplayer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 35
-        versionName = "0.5.24"
+        versionCode = 36
+        versionName = "0.5.25"
+
+        // 仅打包 arm64-v8a：引入 ass-media（libass）后全 4 架构通用包体积近 20 MB，
+        // 锁定主流 64 位 ARM 真机架构即可兼顾兼容与轻量化（输出仍为标准 app-release.apk）。
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildFeatures {
@@ -69,28 +75,6 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        }
-    }
-
-    // 可选：只出单一 ABI 的包（`-PtargetAbi=arm64-v8a`）。
-    //
-    // 为什么不直接配死 `splits.abi`：默认产物必须是**通用包** ——
-    // 单独发出去装到别人机器上时，谁也不知道对面是 arm64 还是 32 位。
-    // 只有显式传参时才切分出单 ABI 包，行为与不传参时完全一致。
-    //
-    // 注意体积收益极小：本项目的 native 只有 `libandroidx.graphics.path.so` 与
-    // `libdatastore_shared_counter.so` 两个小库（四个 ABI 加起来约 74 KB），
-    // 播放内核走系统编解码器、没有自带 so。所以这个开关的意义是「按 ABI 分发」，
-    // 不是「显著减小体积」。
-    val targetAbi = providers.gradleProperty("targetAbi").orNull
-    if (targetAbi != null) {
-        splits {
-            abi {
-                isEnable = true
-                reset()
-                include(targetAbi)
-                isUniversalApk = false
-            }
         }
     }
 }
