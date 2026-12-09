@@ -1,5 +1,4 @@
 *.iml
-/local.properties
 local.properties
 
 # Gradle / Kotlin 构建产物
@@ -31,10 +30,7 @@ dist/
 # 密钥库口令（本机专用，绝不入库）
 /keystore.properties
 
-# 临时文件
-.workbuddy/tmp/
+# 临时文件与本地工具缓存（不入库）
+.workbuddy/
 *.log
-
-# 本地工作记忆（仅留本地，不入库）
-.workbuddy/memory/
 .DS_Store
