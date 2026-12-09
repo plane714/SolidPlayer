@@ -11,7 +11,7 @@ import android.view.View
  *
  * **与文档 §3.3 / §8.5 的差异（P0 取舍，需确认）**：
  * 文档写的是 `DanmakuSurfaceView`（SurfaceView + 硬件加速 Canvas）。
- * 但本项目播放器用 Media3 的 `PlayerView`，其视频输出走的也是 SurfaceView，
+ * 但本项目播放器使用 Media3 Compose 的 `PlayerSurface(SURFACE_TYPE_SURFACE_VIEW)`，视频输出走的也是 SurfaceView，
  * 两个 SurfaceView 叠加要额外处理 `setZOrderMediaOverlay` / 透明挖洞，在 P0 属于纯风险无收益。
  * 这里改用**普通 View + 硬件加速 Canvas**：普通 SurfaceView 默认位于宿主窗口之下，
  * 因此本 View 天然绘制在视频画面之上，且 `onDraw` 的 Canvas 本身就是硬件加速的。
@@ -66,19 +66,14 @@ class DanmakuView @JvmOverloads constructor(
     }
 
     /**
-     * 把弹幕限制在**视频画面**的矩形内（本 View 坐标系）。
+     * 设置弹幕的渲染矩形（本 View 坐标系）。
      *
      * ### 为什么需要它
-     * 播放器按「等比适应」摆放画面：竖屏下一个 16:9 的视频只占屏幕中间一条，
-     * 上下都是黑边；`DanmakuView` 却铺满整个容器，于是弹幕会飘到黑边上、
-     * 字号也按整屏高度算（比视频本身还大）。
+     * - 竖屏下一个 16:9 的视频只占屏幕中间一条、上下都是黑边；此时传入视频画面矩形，
+     *   弹幕的轨道数、滚动速度与自适应字号全部按视频算，不会飘进上下黑边；
+     * - 横屏且左右存在黑边（如超宽屏播 16:9）时，调用方（`PlayerScreen`）会把横向放开到
+     *   整屏宽度、纵向保持贴合画面，让弹幕顺畅滑过左右黑边，不再在画面边缘被一刀切。
      *
-     * 传入真实画面矩形后，本 View 做了三件事：
-     * 1. 渲染器的画布尺寸 = 画面尺寸 —— 轨道数、滚动速度、**自适应字号**全部按视频算；
-     * 2. 绘制前平移到画面左上角；
-     * 3. 裁剪到画面之内 —— 正在入场的弹幕不会从黑边上冒出来。
-     *
-     * 由调用方（`PlayerScreen`）在视频 Surface 的布局变化时同步过来；
      * 宽高为 0 表示「回到铺满整块 View」。
      */
     fun setContentRect(left: Int, top: Int, right: Int, bottom: Int) {

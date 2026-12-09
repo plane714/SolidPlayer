@@ -31,6 +31,7 @@ class TrackAllocator {
 
     private var speedPxPerSecond = 0f
     private var trackHeightPx = 0f
+    private var topPaddingPx = 0f
     private var fixedDurationMs = 4_000L
     private var minGapMs = 0L
 
@@ -46,6 +47,9 @@ class TrackAllocator {
     val fixedDuration: Long get() = fixedDurationMs
 
     val trackHeight: Float get() = trackHeightPx
+
+    /** 轨道区域顶部留白（px），避免第 0 行贴顶并裁切上方描边/投影。 */
+    val topPadding: Float get() = topPaddingPx
 
     /** 弹幕显示区域高度（px）。区域之外的画布空间不放任何轨道。 */
     val areaHeight: Int get() = areaHeightPx
@@ -72,17 +76,20 @@ class TrackAllocator {
         speedPxPerSecond: Float,
         fixedDurationMs: Long,
         minGapMs: Long,
+        topPaddingPx: Float = 0f,
     ): Boolean {
         this.speedPxPerSecond = speedPxPerSecond
         this.trackHeightPx = trackHeightPx
         this.fixedDurationMs = fixedDurationMs
         this.minGapMs = minGapMs
+        this.topPaddingPx = topPaddingPx.coerceAtLeast(0f)
         // 标量直接生效：新弹幕的 `tEnter` / 离屏时长都按新值算，
         // 在飘的弹幕仍用各自出场时锁定的速度与生命（见 DanmakuRenderer.Active.speed）
         viewWidthPx = widthPx
         areaHeightPx = heightPx
 
-        val count = if (trackHeightPx > 0f) (heightPx / trackHeightPx).toInt() else 1
+        val usableHeight = (heightPx - this.topPaddingPx).coerceAtLeast(0f)
+        val count = if (trackHeightPx > 0f) (usableHeight / trackHeightPx).toInt() else 1
         val wanted = count.coerceIn(1, MAX_TRACKS)
         if (wanted == freeAtMs.size) return false
         freeAtMs = LongArray(wanted)
@@ -145,8 +152,8 @@ class TrackAllocator {
         return null
     }
 
-    /** 轨道顶边 y 坐标。 */
-    fun trackTop(track: Int): Float = track * trackHeightPx
+    /** 轨道顶边 y 坐标（含顶部安全边距）。 */
+    fun trackTop(track: Int): Float = topPaddingPx + track * trackHeightPx
 
     /**
      * 底部弹幕使用的轨道底边 y 坐标（自**显示区域**底边往上排）。

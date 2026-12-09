@@ -282,4 +282,25 @@ class TrackAllocatorTest {
             assertTrue(a.trackTop(track) < a.areaHeight)
         }
     }
+
+    @Test
+    fun `顶部留白下移首行坐标并扣减可用轨道高度`() {
+        val a = TrackAllocator()
+        // 区域高 100，顶部留白 12，行高 25 → 可用 88px → 3 条轨道（而非 4 条）
+        a.updateLayout(
+            widthPx = 1000,
+            heightPx = 100,
+            trackHeightPx = 25f,
+            speedPxPerSecond = 125f,
+            fixedDurationMs = 4_000L,
+            minGapMs = 0L,
+            topPaddingPx = 12f,
+        )
+        assertEquals(3, a.trackCount)
+        assertEquals(12f, a.trackTop(0), 0.001f)
+        assertEquals(37f, a.trackTop(1), 0.001f)
+        assertEquals(62f, a.trackTop(2), 0.001f)
+        // 底部弹幕最高轨道（第 0 条）的顶边也不侵入顶部留白
+        assertTrue(a.trackBottom(0) - a.trackHeight >= a.topPadding)
+    }
 }

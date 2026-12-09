@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
 import android.util.SparseArray
 import com.solidplayer.core.danmaku.model.DanmakuColor
 import com.solidplayer.core.danmaku.model.DanmakuConfig
@@ -11,6 +12,7 @@ import com.solidplayer.core.danmaku.model.DanmakuItem
 import com.solidplayer.core.danmaku.model.DanmakuMode
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.danmaku.track.TrackAllocator
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -49,8 +51,13 @@ class DanmakuRenderer {
     private var config = DanmakuConfig()
     private var density = 1f
     private var textSizePx = 0f
-    private var alphaValue = 255
+    private var lineHeightPx = 0f
+    private var alphaValue = (config.alpha.coerceIn(0f, 1f) * 255f).toInt()
     private var strokeWidthPx = 0f
+    private var strokeLayerAlpha = 0
+    private var shadowRadiusPx = 0f
+    private var shadowDxPx = 0f
+    private var shadowDyPx = 0f
     private var baselineOffset = 0f
 
     private var canvasWidth = 0
@@ -66,8 +73,10 @@ class DanmakuRenderer {
     private var cursor = 0
     private var lastPositionMs = UNSET
 
+    private val typeface: Typeface = createDanmakuTypeface()
     private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val fillPaints = SparseArray<Paint>(8)
 
     /** 画文字位图用的画笔：只负责把「用户透明度」乘到整张位图上 */
@@ -117,6 +126,7 @@ class DanmakuRenderer {
         val color: Int,
         val textSizePx: Float,
         val strokeWidthPx: Float,
+        val strokeLayerAlpha: Int,
         /** 位图左上角相对「文字绘制原点 (x, baseline)」的偏移 */
         val offsetX: Float,
         val offsetY: Float,
@@ -125,18 +135,20 @@ class DanmakuRenderer {
     }
 
     init {
-        measurePaint.typeface = TYPEFACE
-        strokePaint.typeface = TYPEFACE
+        measurePaint.typeface = typeface
+        strokePaint.typeface = typeface
+        shadowPaint.typeface = typeface
         strokePaint.style = Paint.Style.STROKE
         // ★ 圆角连接/端帽是「B 站味」的关键细节：
         // 默认 MITER 会在汉字撇捺、「的」「A」「V」「W」等尖角处伸出黑色毛刺，
-        // 看起来像描边炸开。改成 ROUND 后黑边顺着字形圆润收口，
-        // 这等价于 Web 端用多方向 text-shadow 模拟出的柔和描边。
+        // 看起来像描边炸开。改成 ROUND 后黑边顺着字形圆润收口。
         strokePaint.strokeJoin = Paint.Join.ROUND
         strokePaint.strokeCap = Paint.Cap.ROUND
-        // 位图里的描边是**纯黑不透明**的：半透明描边在字形自交处（笔画交叉、圆角连接）
-        // 会被叠加两次，透明度一低就露出「字是拼出来的」那种接缝。整体透明度交给贴图阶段。
+        // 描边画笔本身保持纯黑不透明，整体半透明由离屏 saveLayerAlpha 一次性施加，
+        // 彻底避免笔画交叉处半透明二次叠加出现接缝。
         strokePaint.color = DanmakuColor.withAlpha(STROKE_RGB, 255)
+        shadowPaint.style = Paint.Style.FILL
+        bitmapPaint.alpha = alphaValue
     }
 
     // ── 配置与布局 ────────────────────────────────────────────────
@@ -207,19 +219,43 @@ class DanmakuRenderer {
     private fun applyTextMetrics(): Boolean {
         val newTextSizePx = computeTextSizePx()
         // 描边宽度与字号**同比**（而不是固定的 dp）：字号被自适应放大/缩小后，
-        // 黑边与字形的比例保持不变 —— 否则小画面上 1.6dp 的黑边会把字糊成一团，
+        // 黑边与字形的比例保持不变 —— 否则小画面上黑边会把字糊成一团，
         // 大屏上又细得几乎看不见。参考点：字号 = 16sp 时描边 = strokeWidthDp。
         val newStrokeWidthPx = config.strokeWidthDp * newTextSizePx / REFERENCE_TEXT_SIZE_SP
+        val newStrokeLayerAlpha = computeStrokeLayerAlpha(config.strokeWidthDp)
+        val hasEdgeEffect = newStrokeWidthPx > 0f
+        val newShadowRadiusPx = if (hasEdgeEffect) newTextSizePx * SHADOW_RADIUS_RATIO else 0f
+        val newShadowDxPx = if (hasEdgeEffect) newTextSizePx * SHADOW_DX_RATIO else 0f
+        val newShadowDyPx = if (hasEdgeEffect) newTextSizePx * SHADOW_DY_RATIO else 0f
 
         val textSizeChanged = newTextSizePx != textSizePx
-        val strokeChanged = newStrokeWidthPx != strokeWidthPx
+        val strokeChanged = newStrokeWidthPx != strokeWidthPx ||
+            newStrokeLayerAlpha != strokeLayerAlpha ||
+            newShadowRadiusPx != shadowRadiusPx
         textSizePx = newTextSizePx
         strokeWidthPx = newStrokeWidthPx
+        strokeLayerAlpha = newStrokeLayerAlpha
+        shadowRadiusPx = newShadowRadiusPx
+        shadowDxPx = newShadowDxPx
+        shadowDyPx = newShadowDyPx
 
         measurePaint.textSize = textSizePx
         strokePaint.textSize = textSizePx
         strokePaint.strokeWidth = strokeWidthPx
-        baselineOffset = -measurePaint.fontMetrics.ascent
+        shadowPaint.textSize = textSizePx
+        if (shadowRadiusPx > 0f) {
+            shadowPaint.setShadowLayer(
+                shadowRadiusPx,
+                shadowDxPx,
+                shadowDyPx,
+                DanmakuColor.withAlpha(STROKE_RGB, SHADOW_ALPHA),
+            )
+        } else {
+            shadowPaint.clearShadowLayer()
+        }
+        val metrics = measurePaint.fontMetrics
+        baselineOffset = -metrics.ascent
+        lineHeightPx = metrics.descent - metrics.ascent
 
         if (textSizeChanged) {
             // 字号进了这两份缓存：文字宽度缓存与按色 Paint 缓存
@@ -238,7 +274,7 @@ class DanmakuRenderer {
      * 计算最终字号（px）= **画面短边 × 比例 × 用户字号滑杆**。
      *
      * ```
-     * 字号 = 画面短边 × 4.5% × textScale × (textSizeSp / 16)
+     * 字号 = 画面短边 × (25 / 540) × textScale × (textSizeSp / 16)
      * ```
      *
      * ### 为什么是「比例 × 滑杆」而不是「滑杆夹在某个区间里」
@@ -280,15 +316,23 @@ class DanmakuRenderer {
         } else {
             0f
         }
+        // 同轨道最小水平留白：按字号比例换算为时间间隔，防止前后两条弹幕零间距黏在一起
+        val horizontalGapMs = if (speed > 0f) {
+            (config.horizontalGapPx(textSizePx) / speed * 1000f).toLong()
+        } else {
+            0L
+        }
+        val effectiveMinGapMs = maxOf(config.minGapMs, horizontalGapMs)
         // 喂给分配器的是**显示区域高度**而不是画布高度：轨道只在区域内排，
         // 区域之外（画面下半部）自然就不会出现任何弹幕（P9 显示区域设置）。
         return allocator.updateLayout(
             widthPx = canvasWidth,
             heightPx = config.displayAreaHeightPx(canvasHeight).toInt(),
-            trackHeightPx = config.trackHeightPx(textSizePx),
+            trackHeightPx = config.trackHeightPx(textSizePx, lineHeightPx),
             speedPxPerSecond = speed,
             fixedDurationMs = config.fixedDurationMs,
-            minGapMs = config.minGapMs,
+            minGapMs = effectiveMinGapMs,
+            topPaddingPx = config.topPaddingPx(textSizePx),
         )
     }
 
@@ -434,7 +478,8 @@ class DanmakuRenderer {
         if (cached != null &&
             cached.color == item.color &&
             cached.textSizePx == textSizePx &&
-            cached.strokeWidthPx == strokeWidthPx
+            cached.strokeWidthPx == strokeWidthPx &&
+            cached.strokeLayerAlpha == strokeLayerAlpha
         ) {
             return cached
         }
@@ -460,24 +505,43 @@ class DanmakuRenderer {
      */
     private fun rasterize(text: String, color: Int, textWidth: Float): Glyph {
         val metrics = measurePaint.fontMetrics
-        // 描边沿字形轮廓居中，向外多出半个线宽；再留 2px 给抗锯齿
-        val pad = ceil(strokeWidthPx / 2f).toInt() + GLYPH_PADDING_PX
+        // 描边沿字形轮廓居中向外扩半个线宽；柔影向外扩 blur + offset；两者取大再留 2px 给抗锯齿
+        val strokeHalf = ceil(strokeWidthPx / 2f).toInt()
+        val shadowExtent = if (shadowRadiusPx > 0f) {
+            ceil(shadowRadiusPx + max(abs(shadowDxPx), abs(shadowDyPx))).toInt()
+        } else {
+            0
+        }
+        val pad = max(strokeHalf, shadowExtent) + GLYPH_PADDING_PX
         val width = max(1, ceil(textWidth).toInt() + pad * 2)
         val height = max(1, ceil(metrics.descent - metrics.ascent).toInt() + pad * 2)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val baseline = pad - metrics.ascent
-        // 描边可选：B 站风格黑边（圆角连接，亮背景下的可读性兜底），
-        // 拖到 0 就是「实心」，只画填充层（文档 §8.5 第 6 步）
+        val fillPaint = paintFor(color)
+        // 柔光投影 + 均匀半透明圆角细描边（拖到 0 就是「实心」，只画填充层）
         if (strokeWidthPx > 0f) {
+            if (shadowRadiusPx > 0f) {
+                shadowPaint.color = fillPaint.color
+                canvas.drawText(text, pad.toFloat(), baseline, shadowPaint)
+            }
+            val layer = canvas.saveLayerAlpha(
+                0f,
+                0f,
+                width.toFloat(),
+                height.toFloat(),
+                strokeLayerAlpha,
+            )
             canvas.drawText(text, pad.toFloat(), baseline, strokePaint)
+            canvas.restoreToCount(layer)
         }
-        canvas.drawText(text, pad.toFloat(), baseline, paintFor(color))
+        canvas.drawText(text, pad.toFloat(), baseline, fillPaint)
         return Glyph(
             bitmap = bitmap,
             color = color,
             textSizePx = textSizePx,
             strokeWidthPx = strokeWidthPx,
+            strokeLayerAlpha = strokeLayerAlpha,
             offsetX = -pad.toFloat(),
             // 位图顶边 = baseline - (pad - ascent)
             offsetY = metrics.ascent - pad,
@@ -488,7 +552,7 @@ class DanmakuRenderer {
         val cached = fillPaints.get(color)
         if (cached != null) return cached
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-        paint.typeface = TYPEFACE
+        paint.typeface = typeface
         paint.textSize = textSizePx
         paint.style = Paint.Style.FILL
         // ★ 颜色与透明度**必须一次合成**：`Paint.color` 是 32 位整体赋值，
@@ -544,11 +608,15 @@ class DanmakuRenderer {
 
         const val INITIAL_POOL_SIZE = 256
 
+        /** 经典 B 站弹幕基准画幅短边（540p）。 */
+        const val REFERENCE_CANVAS_SHORT_SIDE_PX = 540f
+
         /**
-         * 默认字号 = 画面**短边** × 4.5%（B 站弹幕常用 3.5%~4.2%，用户反馈 3.8% 偏小）。
+         * 默认字号 = 画面**短边** × (25 / 540) ≈ 4.63%，按 B 站 540p 下 25px 字号等比自适应。
          * 画布 = 视频画面矩形，见 [computeTextSizePx]。
          */
-        const val ADAPTIVE_FONT_RATIO = 0.045f
+        const val ADAPTIVE_FONT_RATIO =
+            DanmakuConfig.REFERENCE_TEXT_SIZE_PX / REFERENCE_CANVAS_SHORT_SIDE_PX
 
         /**
          * 字号下限：画面短边的 1.5%。
@@ -585,7 +653,39 @@ class DanmakuRenderer {
         /** 描边色（RGB）：黑 */
         const val STROKE_RGB = 0x000000
 
-        val TYPEFACE: Typeface = Typeface.DEFAULT_BOLD
+        /** 柔光投影参数（按字号等比缩放）：提供 B 站同款柔和立体感与亮底可读性。 */
+        const val SHADOW_RADIUS_RATIO = 0.055f
+        const val SHADOW_DX_RATIO = 0.015f
+        const val SHADOW_DY_RATIO = 0.025f
+        const val SHADOW_ALPHA = 185
+
+        /**
+         * 描边图层不透明度随描边宽度平滑过渡：
+         * - 默认细边（≤ 0.6dp）用约 69% 黑，轻盈不糊字；
+         * - 拉宽到重墨（≥ 2.0dp）逐渐趋近实黑（96%），保留高对比兜底能力。
+         */
+        const val DEFAULT_STROKE_ALPHA_START_DP = 0.6f
+        const val HEAVY_STROKE_ALPHA_END_DP = 2.0f
+        const val MIN_STROKE_LAYER_ALPHA = 175
+        const val MAX_STROKE_LAYER_ALPHA = 245
+
+        /** 中等偏粗字重（Medium-SemiBold），兼顾清晰骨感与轻盈观感。 */
+        const val FONT_WEIGHT_MEDIUM_SEMIBOLD = 550
+
+        fun computeStrokeLayerAlpha(strokeWidthDp: Float): Int {
+            if (strokeWidthDp <= 0f) return 0
+            val t = ((strokeWidthDp - DEFAULT_STROKE_ALPHA_START_DP) /
+                (HEAVY_STROKE_ALPHA_END_DP - DEFAULT_STROKE_ALPHA_START_DP)).coerceIn(0f, 1f)
+            return (MIN_STROKE_LAYER_ALPHA + t * (MAX_STROKE_LAYER_ALPHA - MIN_STROKE_LAYER_ALPHA))
+                .toInt()
+        }
+
+        fun createDanmakuTypeface(): Typeface =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(Typeface.SANS_SERIF, FONT_WEIGHT_MEDIUM_SEMIBOLD, false)
+            } else {
+                Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
 
         /** 二分查找第一个 `timeMs >= target` 的下标 */
         fun lowerBound(items: List<DanmakuItem>, target: Long): Int {
