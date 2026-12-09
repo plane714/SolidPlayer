@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.view.View
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
@@ -14,8 +16,12 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.peerless2012.ass.media.AssHandler
@@ -75,6 +81,58 @@ class SolidPlayer(context: Context) {
 
     private var lastLoadedRequest: LoadedMediaRequest? = null
 
+    var currentVideoStats: VideoPlaybackStats = VideoPlaybackStats()
+        private set
+
+    private var videoStatsListener: ((VideoPlaybackStats) -> Unit)? = null
+
+    private val videoStatsAnalyticsListener = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            updateVideoStats(
+                currentVideoStats.copy(
+                    decoderName = decoderName,
+                    isHardwareAccelerated = resolveHardwareAccelerated(decoderName),
+                ),
+            )
+        }
+
+        override fun onVideoInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            val colorTransfer = format.colorInfo?.colorTransfer ?: Format.NO_VALUE
+            val hdrLabel = VideoDecoderClassifier.hdrFormatLabel(format.sampleMimeType, colorTransfer)
+            updateVideoStats(
+                currentVideoStats.copy(
+                    mimeType = format.sampleMimeType,
+                    width = format.width.coerceAtLeast(0),
+                    height = format.height.coerceAtLeast(0),
+                    frameRate = if (format.frameRate > 0f) format.frameRate else currentVideoStats.frameRate,
+                    isHdr = hdrLabel != null,
+                    hdrFormatLabel = hdrLabel,
+                ),
+            )
+        }
+
+        override fun onVideoDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters,
+        ) {
+            updateVideoStats(
+                currentVideoStats.copy(
+                    decoderName = null,
+                    isHardwareAccelerated = null,
+                ),
+            )
+        }
+    }
+
     private val assRefreshListener = object : Player.Listener {
         override fun onTracksChanged(tracks: Tracks) {
             if (!player.isPlaying && isAssOverlayActive()) {
@@ -100,17 +158,47 @@ class SolidPlayer(context: Context) {
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setSubtitleParserFactory(subtitleParserFactory)
         val renderersFactory = AssRenderersFactory(assHandler, DefaultRenderersFactory(appContext))
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                LOCAL_MIN_BUFFER_MS,
+                LOCAL_MAX_BUFFER_MS,
+                LOCAL_BUFFER_FOR_PLAYBACK_MS,
+                LOCAL_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            )
+            .setBackBuffer(/* backBufferDurationMs = */ 0, /* retainBackBufferFromKeyframe = */ false)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
 
         ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(mediaSourceFactory)
             .setRenderersFactory(renderersFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+            .setUsePlatformDiagnostics(false)
             // 拔耳机自动暂停，避免外放尴尬
             .setHandleAudioBecomingNoisy(true)
             .build()
             .also {
                 assHandler.init(it)
                 it.addListener(assRefreshListener)
+                it.addAnalyticsListener(videoStatsAnalyticsListener)
             }
+    }
+
+    fun setOnVideoStatsChangedListener(listener: ((VideoPlaybackStats) -> Unit)?) {
+        videoStatsListener = listener
+        listener?.invoke(currentVideoStats)
+    }
+
+    private fun updateVideoStats(next: VideoPlaybackStats) {
+        if (next == currentVideoStats) return
+        currentVideoStats = next
+        videoStatsListener?.invoke(next)
     }
 
     /** 弹幕引擎订阅的时钟 */
@@ -160,6 +248,7 @@ class SolidPlayer(context: Context) {
         externalFonts: List<ExternalFontSource> = emptyList(),
         assNativeStyleEnabled: Boolean = true,
     ) {
+        updateVideoStats(VideoPlaybackStats())
         subtitleParserFactory.nativeAssEnabled = assNativeStyleEnabled
         lastLoadedRequest = LoadedMediaRequest(
             uri = uri,
@@ -195,7 +284,10 @@ class SolidPlayer(context: Context) {
      * Media3 的 `SubtitleParser` 在轨道准备阶段创建，因此切换解析器模式需要重新 prepare；
      * 这里保留当前播放位置与播放意图，切换过程无须离开播放页。
      */
-    fun setAssNativeStyleEnabled(enabled: Boolean) {
+    fun setAssNativeStyleEnabled(
+        enabled: Boolean,
+        externalFonts: List<ExternalFontSource>? = null,
+    ) {
         if (subtitleParserFactory.nativeAssEnabled == enabled) return
         subtitleParserFactory.nativeAssEnabled = enabled
         val loaded = lastLoadedRequest ?: return
@@ -208,7 +300,7 @@ class SolidPlayer(context: Context) {
             title = loaded.title,
             subtitle = loaded.subtitle,
             externalSubtitles = loaded.externalSubtitles,
-            externalFonts = loaded.externalFonts,
+            externalFonts = externalFonts ?: loaded.externalFonts,
             assNativeStyleEnabled = enabled,
         )
     }
@@ -307,8 +399,10 @@ class SolidPlayer(context: Context) {
     }
 
     fun release() {
+        videoStatsListener = null
         clock.release()
         player.removeListener(assRefreshListener)
+        player.removeAnalyticsListener(videoStatsAnalyticsListener)
         assHandler.release()
         player.release()
     }
@@ -348,10 +442,20 @@ class SolidPlayer(context: Context) {
         const val EXTERNAL_SUBTITLE_ID_PREFIX = "solidplayer_ext_sub:"
 
         /**
-         * ASS 渲染画布像素上限（2560 × 1440 ≈ 3.68M 像素）：
-         * 1080p / 2K 屏幕 1:1 满清晰度渲染，4K 屏按比例温和降采样以控内存与 CPU。
+         * ASS 渲染画布像素上限（1920 × 1080 ≈ 2.07M 像素）：
+         * 1080p 满清晰度渲染，1.5K/2K/4K 屏温和降采样后由硬件 Canvas 双线性拉伸绘制，
+         * 显著降低复杂 ASS `\blur`/`\clip`/卡拉 OK 特效的 CPU 软光栅化功耗。
          */
-        const val MAX_ASS_RENDER_PIXELS = 2560 * 1440
+        const val MAX_ASS_RENDER_PIXELS = 1920 * 1080
+
+        /**
+         * 本地视频迟滞缓冲窗口：15s–60s，让闪存与解复用线程在批量预读后进入较长休眠期，
+         * 避免默认 50s/50s 紧阈值导致频繁唤醒；同时关闭回溯缓冲（0ms）减少常驻内存占用。
+         */
+        const val LOCAL_MIN_BUFFER_MS = 15_000
+        const val LOCAL_MAX_BUFFER_MS = 60_000
+        const val LOCAL_BUFFER_FOR_PLAYBACK_MS = 1_000
+        const val LOCAL_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
 
         /**
          * 轨道标签：**优先用字幕轨原来的名字**（容器里的轨道标题 `Format.label` 或外挂标签原样照搬），

@@ -2,7 +2,7 @@
 
 > Android 纯本地番剧播放器 —— 自动发现本地视频文件，识别番剧集数，从弹弹play 开放弹幕网络拉取并渲染弹幕。
 >
-> 文档版本：v2.0（现行基线全量核对版）｜ 对应代码版本：`0.5.20`（`versionCode = 31`）｜ 最后更新：2026-12-08
+> 文档版本：v2.1（现行基线核对版）｜ 对应代码版本：`0.5.28`（`versionCode = 39`）｜ 最后更新：2026-12-10
 > 关联文档：[`DESIGN_SPEC.md`](./DESIGN_SPEC.md)（UI 规范）｜ [`DEVELOPMENT.md`](./DEVELOPMENT.md)（构建与避坑）｜ [`MAINTENANCE.md`](./MAINTENANCE.md)（长期维护规划）｜ [`CHANGELOG.md`](./CHANGELOG.md)（版本记录）
 
 ---
@@ -219,7 +219,8 @@ Signature = Base64( SHA256( AppId + Timestamp + Path + AppSecret ) )
 |---|---|
 | `DandanplayCredentialStore` | `dandanplay_app_id`、`dandanplay_app_secret`（带 `@Volatile` 缓存） |
 | `DanmakuPreferenceStore` | 开关、不透明度（0–100%，默认 100%）、字号缩放（50–200%，默认 100%）、滚动时长（3–12s，默认 8s）、描边宽度（0–3dp，默认 1.3dp）、显示区域（10–100%，默认 100%）、屏蔽词、`autoIdentifyMode`（`ON_PLAY` / `MANUAL_ONLY`）、`skipNonAnimeAutoIdentify` |
-| `SubtitlePreferenceStore` | 字幕字号（12–40sp，默认 22sp）、描边开关、默认字幕语言（`SubtitleLanguage` 别名表，默认简体中文） |
+| `SubtitlePreferenceStore` | 字幕字号（12–40sp，默认 22sp）、描边开关、ASS 原生特效开关、默认字幕语言（`SubtitleLanguage` 别名表，默认简体中文） |
+| `PlaybackPreferenceStore` | `hdrBoostDisabled`（抑制 HDR 视频触发的屏幕峰值亮度增亮，默认关闭） |
 | `ThemePreferenceStore` | `ThemeMode`（跟随系统 / 浅色 / 深色）、动态取色开关（带 `@Volatile` 首帧快照） |
 | `PinnedFolderStore` | 拆分双 key：`pinned_folders`（图钉，上限 50，仅长按菜单改）与 `folder_order`（显式顺序，上限 400，拖拽与置顶改）；`effectiveOrder()` 在顺序为空时兼容回落到图钉列表 |
 
@@ -252,7 +253,7 @@ Signature = Base64( SHA256( AppId + Timestamp + Path + AppSecret ) )
 
 - **画面内裁剪**：视频 Surface 真实显示矩形同步给 `DanmakuView`，弹幕字号、轨道、滚速与裁剪全部约束在视频画面矩形内，竖屏播放横屏片时弹幕不越界至黑边。
 - **文字位图化（消除半透明重影）**：先将每条弹幕的「不透明纯黑描边 + 不透明填充」光栅化到 LRU `Bitmap` 缓存（`glyphCache`），绘制时由 `bitmapPaint` 整体乘以用户不透明度，彻底避免笔画交叉与描边二次合成接缝，同时省去每帧文字光栅化与拖透明度滑杆时的缓存失效。
-- **渲染循环铁律**：活跃弹幕使用对象池 + 交换删除（零分配）；位置由 `x = W - v × (now - startMs)` 直接推导（出场锁定速度 `v`，中途调速不跳变）。
+- **渲染循环铁律与按需调度**：活跃弹幕使用对象池 + 交换删除（零分配）；位置由 `x = W - v × (now - startMs)` 直接推导（出场锁定速度 `v`，中途调速不跳变）。通过 `DanmakuFrameScheduler` 实现按需 VSync 启停、暂停/关闭/空轴停机并置 `View.GONE`、空档按倍速精确休眠、高刷屏 60fps 节流（Android 15+ 附带 `requestedFrameRate` 提示）及 `rasterCanvas` / `fontMetrics` 复用。
 - **现行默认样式（0.5.19）**：
   - 字体：系统无衬线常规黑体（`Typeface.SANS_SERIF`，非粗体）
   - 字号：`画面短边 × (25 / 540) × textScale`（540p 下 25px 等比自适应，滑杆全区间线性）
@@ -280,7 +281,8 @@ Signature = Base64( SHA256( AppId + Timestamp + Path + AppSecret ) )
    - 在首帧渲染完成且 `videoSizeDp` 就位前，用黑底 + 转圈遮罩盖住画布，就绪后 200ms 平滑淡出；纯音频自动隐藏转圈，解码失败保持黑底并展示可读错误页。
    - 独立 `SubtitleView` 与 `PlayerSurface` 共用同一块按视频比例缩放后的画框 `Box`（通过 `Player.Listener.onCues` 喂入字幕）；`DanmakuView` 通过 `onGloballyPositioned` 同步同一视频画框矩形。
 2. **手势与控件**：
-   - 单击切控制栏显隐（3.5s 自动隐藏）、双击暂停/播放、长按 3 倍速、横滑调进度（满屏 ≈ 90s）统一在同一个 `awaitEachGesture` 内判定；侧边设置面板打开时停用画面手势层。
+   - 单击切控制栏显隐（3.5s 自动隐藏）、双击暂停/播放、长按 3 倍速、横滑调进度（满屏 ≈ 90s）、左半屏安全区上下滑调亮度统一在同一个 `awaitEachGesture` 内判定；侧边设置面板打开时停用画面手势层。
+   - 进度轮询仅在控制栏可见且播放态运行（隐藏/暂停期间零唤醒），时间文案按秒重组、进度条在 `Canvas` 绘制阶段零重组读取；侧边面板提供「播放与省电」卡片（实时显示硬解/软解、编码、分辨率、帧率、HDR 与匹配刷新率）及「抑制 HDR 峰值增亮」开关；正常播放且未交互时由 `DisplayRefreshRatePolicy` 无感匹配低功耗窗口刷新率（LTPO 24/48/60Hz，弹幕开启对齐 60Hz）；同时通过 `PlaybackYieldGate` 在播片期间暂缓后台批量识别，未匹配视频延迟 1.5s 起播识别并复用播放器已知 `durationMs`。
    - 底部控制栏支持原地「下一集」换源（`switchEpisode()`）、倍速/字幕菜单（勾选态）、右下角两态全屏按钮（`FOLLOW` ↔ `LANDSCAPE`；其中 `FOLLOW` 使用 `SCREEN_ORIENTATION_UNSPECIFIED`，严格尊重系统旋转锁定）。
 3. **返回交互与双路径转场（0.5.15 / 导航转场统一升级）**：
    - `AndroidManifest.xml` 显式启用 `enableOnBackInvokedCallback="true"`，`AppNav` 保留 `NavHostController` / `ComposeNavigator` / `LocalOwnersProvider` 体系并改用 `PredictiveBackHandler` + `NavTransitionMath` 驱动两阶段转场（仅在 `graphicsLayer` 与 `drawWithContent` 阶段读取状态，拖动零重组）：普通路由侧滑不放时呈现 `0.89f`、`32.dp` 大圆角、`18.dp` 阴影、细描边与轻度纵向跟手的实体悬浮小窗（底层 `0.20f` 暗幕），松手提交从当前小窗零跳帧续接淡出，取消平滑弹回全屏，前进/点击返回同步采用同源卡片浮入与小窗收起；涉及播放页（`Routes.PLAYER`）全程锁定无过冲纯横向位移，守住 `SurfaceView` 不穿透不变量，返回后借助 `SaveableStateHolder` 自动恢复滚动与顶栏折叠状态。

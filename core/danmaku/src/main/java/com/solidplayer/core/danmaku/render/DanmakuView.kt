@@ -2,6 +2,7 @@ package com.solidplayer.core.danmaku.render
 
 import android.content.Context
 import android.graphics.Canvas
+import android.os.Build
 import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
@@ -16,10 +17,10 @@ import android.view.View
  * 这里改用**普通 View + 硬件加速 Canvas**：普通 SurfaceView 默认位于宿主窗口之下，
  * 因此本 View 天然绘制在视频画面之上，且 `onDraw` 的 Canvas 本身就是硬件加速的。
  *
- * 结论：只有将来弹幕密度高到 CPU 绘制成为瓶颈时，才需要换成 SurfaceView / GLES 方案。
- *
- * 帧驱动用 `Choreographer`（与系统 vsync 对齐），位置一律取自 `PlayerClock`，
- * **不自建计时器**（文档 §8.3）。
+ * 帧驱动采用**按需 VSync + 空档精确休眠 + 60fps 节流**（文档 §8.3）：
+ * - 暂停、关闭弹幕、空时间轴或窗口不可见时彻底停止绘制循环，并将自身设为 `View.GONE`，释放 LTPO 高刷；
+ * - 画面无滚动弹幕且下一条弹幕还在未来时，停止连续 VSync，改用 `postDelayed` 定时唤醒；
+ * - 位置一律取自 `PlayerClock`，不自建计时器。
  */
 class DanmakuView @JvmOverloads constructor(
     context: Context,
@@ -30,7 +31,14 @@ class DanmakuView @JvmOverloads constructor(
     internal val renderer = DanmakuRenderer()
 
     private var positionProvider: (() -> Long)? = null
-    private var running = false
+    private var isPlayingProvider: (() -> Boolean)? = null
+    private var speedProvider: (() -> Float)? = null
+
+    private var vsyncRunning = false
+    private var wakeScheduled = false
+    private var lastDrawFrameNanos = 0L
+    private var requesting60Fps = false
+
     private val choreographer: Choreographer = Choreographer.getInstance()
 
     /**
@@ -45,11 +53,23 @@ class DanmakuView @JvmOverloads constructor(
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!running) return
-            // invalidate → 本帧的 onDraw 会在同一个 vsync 内执行
+            if (!vsyncRunning) return
+            if (!DanmakuFrameScheduler.shouldDrawFrame(frameTimeNanos, lastDrawFrameNanos)) {
+                choreographer.postFrameCallback(this)
+                return
+            }
+            lastDrawFrameNanos = frameTimeNanos
+            // 单次交由本帧 onDraw 结尾的 updateScheduleAfterDraw 决定是否继续挂下一帧
+            vsyncRunning = false
             invalidate()
-            choreographer.postFrameCallback(this)
         }
+    }
+
+    private val wakeRunnable = Runnable {
+        wakeScheduled = false
+        if (!isAttachedToWindow || visibility != VISIBLE) return@Runnable
+        lastDrawFrameNanos = 0L
+        invalidate()
     }
 
     init {
@@ -60,9 +80,20 @@ class DanmakuView @JvmOverloads constructor(
         isFocusable = false
     }
 
+    /** 绑定播放时钟信号（位置 / 播放态 / 倍速）。 */
+    fun bindClockProviders(
+        position: (() -> Long)?,
+        isPlaying: (() -> Boolean)? = null,
+        speed: (() -> Float)? = null,
+    ) {
+        positionProvider = position
+        isPlayingProvider = isPlaying
+        speedProvider = speed
+    }
+
     /** 绑定播放位置来源；传 `null` 表示暂停读取（此时不再绘制弹幕）。 */
     fun bindPositionProvider(provider: (() -> Long)?) {
-        positionProvider = provider
+        bindClockProviders(position = provider, isPlaying = null, speed = null)
     }
 
     /**
@@ -89,18 +120,57 @@ class DanmakuView @JvmOverloads constructor(
         contentWidth = width
         contentHeight = height
         if (width > 0 && height > 0) renderer.resize(width, height)
-        invalidate()
+        if (visibility == VISIBLE) {
+            requestRenderAndSync()
+        }
     }
 
     fun start() {
-        if (running) return
-        running = true
-        choreographer.postFrameCallback(frameCallback)
+        requestRenderAndSync()
     }
 
     fun stop() {
-        running = false
+        vsyncRunning = false
+        wakeScheduled = false
+        lastDrawFrameNanos = 0L
         choreographer.removeFrameCallback(frameCallback)
+        removeCallbacks(wakeRunnable)
+        applyFrameRateHint(active60Fps = false)
+    }
+
+    /**
+     * 同步可见性并请求一次渲染重算调度。
+     *
+     * 暂停态调参 / seek / 切集时会触发单次 `invalidate()` 绘制定格画面，并在 `onDraw` 结尾自动停机；
+     * 关闭弹幕或空时间轴时立即停表并隐藏为 `View.GONE`，防止空白层维持 UI 窗口合成或拉高刷新率。
+     */
+    fun requestRenderAndSync() {
+        vsyncRunning = false
+        wakeScheduled = false
+        lastDrawFrameNanos = 0L
+        choreographer.removeFrameCallback(frameCallback)
+        removeCallbacks(wakeRunnable)
+
+        val shouldShow = renderer.isEnabled && renderer.hasTimeline && positionProvider != null
+        if (!shouldShow) {
+            stop()
+            if (visibility != GONE) visibility = GONE
+            return
+        }
+
+        if (visibility != VISIBLE) {
+            // 由 VISIBLE 触发的布局/重绘会进入 onDraw -> updateScheduleAfterDraw
+            visibility = VISIBLE
+        } else if (isAttachedToWindow) {
+            invalidate()
+        }
+    }
+
+    /** 倍速切换（含长按 3x）时若正处于空档休眠或等待态，立即按新倍速重算唤醒时机。 */
+    fun rescheduleIfSleeping() {
+        if (wakeScheduled || (!vsyncRunning && isPlayingProvider?.invoke() == true)) {
+            requestRenderAndSync()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -108,19 +178,84 @@ class DanmakuView @JvmOverloads constructor(
         // 已经知道视频画面在哪：画布尺寸由 setContentRect 说了算，本 View 的尺寸不参与
         if (contentWidth > 0 && contentHeight > 0) return
         renderer.resize(w, h)
+        if (visibility == VISIBLE) {
+            requestRenderAndSync()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestRenderAndSync()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) {
+            stop()
+        } else {
+            requestRenderAndSync()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val provider = positionProvider ?: return
+        val posMs = provider()
         if (contentWidth > 0 && contentHeight > 0) {
             val saveCount = canvas.save()
             canvas.translate(contentLeft.toFloat(), contentTop.toFloat())
             canvas.clipRect(0f, 0f, contentWidth.toFloat(), contentHeight.toFloat())
-            renderer.renderFrame(canvas, provider())
+            renderer.renderFrame(canvas, posMs)
             canvas.restoreToCount(saveCount)
         } else {
-            renderer.renderFrame(canvas, provider())
+            renderer.renderFrame(canvas, posMs)
+        }
+        updateScheduleAfterDraw(posMs)
+    }
+
+    private fun updateScheduleAfterDraw(posMs: Long) {
+        val delayMs = renderer.nextScheduleDelayMs(
+            positionMs = posMs,
+            isPlaying = isPlayingProvider?.invoke() == true,
+            speed = speedProvider?.invoke() ?: 1f,
+        )
+        when {
+            delayMs == DanmakuFrameScheduler.SCHEDULE_STOP -> stop()
+            delayMs == DanmakuFrameScheduler.SCHEDULE_NEXT_VSYNC -> {
+                if (wakeScheduled) {
+                    wakeScheduled = false
+                    removeCallbacks(wakeRunnable)
+                }
+                if (!vsyncRunning && isAttachedToWindow && visibility == VISIBLE) {
+                    vsyncRunning = true
+                    choreographer.postFrameCallback(frameCallback)
+                }
+                applyFrameRateHint(active60Fps = true)
+            }
+            delayMs > 0L -> {
+                vsyncRunning = false
+                choreographer.removeFrameCallback(frameCallback)
+                removeCallbacks(wakeRunnable)
+                if (isAttachedToWindow && visibility == VISIBLE) {
+                    wakeScheduled = true
+                    postDelayed(wakeRunnable, delayMs)
+                } else {
+                    wakeScheduled = false
+                }
+                applyFrameRateHint(active60Fps = false)
+            }
+        }
+    }
+
+    private fun applyFrameRateHint(active60Fps: Boolean) {
+        if (requesting60Fps == active60Fps) return
+        requesting60Fps = active60Fps
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            requestedFrameRate = if (active60Fps) {
+                60f
+            } else {
+                REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+            }
         }
     }
 

@@ -84,6 +84,31 @@ class ZlibSubtitleBlockTest {
         assertEquals(C.RESULT_END_OF_INPUT, input.read(tail, 0, 4))
     }
 
+    @Test
+    fun `MatroskaZlibInflater 支持多块复用解压、错误恢复与 close 后安全返回 null`() {
+        val inflater = MatroskaZlibInflater()
+        val header = byteArrayOf(0x83.toByte(), 0x00, 0x64, 0x00)
+
+        val line1 = "0,0,Default,,0,0,0,,第一条字幕"
+        val block1 = header + zlibCompress(line1.toByteArray(Charsets.UTF_8))
+        val out1 = inflater.inflateBlock(block1, header.size, block1.size)
+        assertNotNull(out1)
+        assertEquals(line1, out1!!.decodeToString(header.size, out1.size))
+
+        // 遇到坏数据返回 null，但不破坏后续合法字幕块复用
+        val badBlock = byteArrayOf(0x83.toByte(), 0, 0, 0, 0x11, 0x22, 0x33)
+        assertNull(inflater.inflateBlock(badBlock, 4, badBlock.size))
+
+        val line2 = "0,0,STAFF,,0,0,0,,{\\fad(100,100)}第二条字幕"
+        val block2 = header + zlibCompress(line2.toByteArray(Charsets.UTF_8))
+        val out2 = inflater.inflateBlock(block2, header.size, block2.size)
+        assertNotNull(out2)
+        assertEquals(line2, out2!!.decodeToString(header.size, out2.size))
+
+        inflater.close()
+        assertNull(inflater.inflateBlock(block2, header.size, block2.size))
+    }
+
     private fun zlibCompress(input: ByteArray): ByteArray {
         val deflater = Deflater(Deflater.BEST_COMPRESSION)
         deflater.setInput(input)

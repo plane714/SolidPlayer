@@ -194,6 +194,7 @@
     <string name="player_overlay_accelerating">%1$s 加速中</string>
     <string name="player_overlay_seek_position">%1$s / %2$s</string>
     <string name="player_overlay_seek_no_change">原位</string>
+    <string name="player_overlay_brightness">亮度 %1$d%%</string>
 
     <!-- 播放设置面板 / 标题与分组 -->
     <string name="player_panel_title">弹幕与字幕</string>
@@ -225,6 +226,18 @@
     <!-- 播放设置面板 / 字幕样式 -->
     <string name="player_panel_subtitle_hint">字号与描边用于 SRT / VTT 字幕，以及关闭「ASS 特效原样渲染」后的纯文本模式（白字无黑底）。</string>
     <string name="player_panel_subtitle_ass_active_hint">当前字幕正以 ASS 原生特效渲染；如需统一字号与白字描边，可关闭上方「ASS 特效原样渲染」。</string>
+
+    <!-- 播放设置面板 / 播放与省电 -->
+    <string name="player_panel_power_title">播放与省电</string>
+    <string name="player_panel_decoder_hw">硬件解码</string>
+    <string name="player_panel_decoder_sw">软件解码（CPU 耗电较高）</string>
+    <string name="player_panel_decoder_pending">等待视频解码器就绪…</string>
+    <string name="player_panel_refresh_rate_matched">屏幕刷新率：%1$dHz（省电匹配）</string>
+    <string name="player_panel_refresh_rate_system">屏幕刷新率：跟随系统</string>
+    <string name="player_panel_hdr_boost_disable_label">抑制 HDR 峰值增亮</string>
+    <string name="player_panel_hdr_boost_disable_on">已开启 · 限制 HDR 画面拉高屏幕亮度以省电</string>
+    <string name="player_panel_hdr_boost_disable_off">已关闭 · 按系统默认动态范围显示</string>
+    <string name="player_panel_brightness_hint">提示：画面左侧上下滑动可快速调暗播放页亮度，退出后自动恢复系统亮度。</string>
 
     <!-- 播放页 / 弹幕状态（顶栏副标题与提示条，来自 ViewModel） -->
     <string name="player_status_preparing">正在准备…</string>

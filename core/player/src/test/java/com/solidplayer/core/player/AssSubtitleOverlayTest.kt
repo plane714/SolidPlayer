@@ -94,4 +94,29 @@ class AssSubtitleOverlayTest {
         assertFalse(mailbox.enqueue(first))
         assertNull(mailbox.pollNextOrFinish())
     }
+
+    @Test
+    fun `AssFrameSizeTracker 仅在渲染器实例或目标尺寸变化时要求更新`() {
+        val tracker = AssFrameSizeTracker()
+        val renderA = Any()
+        val renderB = Any()
+
+        assertTrue(tracker.needsUpdate(renderA, 1920, 1080))
+        tracker.markUpdated(renderA, 1920, 1080)
+
+        assertFalse(tracker.needsUpdate(renderA, 1920, 1080))
+        assertTrue(tracker.needsUpdate(renderA, 1280, 720))
+        assertTrue(tracker.needsUpdate(renderB, 1920, 1080))
+
+        tracker.markUpdated(renderB, 1920, 1080)
+        assertFalse(tracker.needsUpdate(renderB, 1920, 1080))
+
+        tracker.reset()
+        assertTrue(tracker.needsUpdate(renderB, 1920, 1080))
+    }
+
+    @Test
+    fun `MAX_ASS_RENDER_PIXELS 默认控制在 1080p 上限以控制软光栅化功耗`() {
+        assertEquals(1920 * 1080, SolidPlayer.MAX_ASS_RENDER_PIXELS)
+    }
 }

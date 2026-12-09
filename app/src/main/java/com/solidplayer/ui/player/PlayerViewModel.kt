@@ -15,6 +15,8 @@ import com.solidplayer.core.data.preference.AutoIdentifyMode
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferenceStore
 import com.solidplayer.core.data.preference.DanmakuPreferences
+import com.solidplayer.core.data.preference.PlaybackPreferenceStore
+import com.solidplayer.core.data.preference.PlaybackPreferences
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferenceStore
 import com.solidplayer.core.data.preference.SubtitlePreferences
@@ -22,6 +24,7 @@ import com.solidplayer.core.data.repository.AutoIdentifyResult
 import com.solidplayer.core.data.repository.DanmakuRepository
 import com.solidplayer.core.data.repository.MatchRepository
 import com.solidplayer.core.data.repository.MediaRepository
+import com.solidplayer.core.data.repository.PlaybackYieldGate
 import com.solidplayer.core.data.scanner.SidecarSubtitleFinder
 import com.solidplayer.core.player.ExternalFontSource
 import com.solidplayer.core.player.ExternalSubtitleSource
@@ -30,6 +33,8 @@ import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +75,8 @@ data class PlayerUiState(
     val danmakuPrefs: DanmakuPreferences = DanmakuPreferences(),
     /** 字幕样式偏好（全局，来自 DataStore）。作用于播放页独立的 SubtitleView 字幕层。 */
     val subtitlePrefs: SubtitlePreferences = SubtitlePreferences(),
+    /** 播放省电偏好（全局，来自 DataStore）。 */
+    val playbackPrefs: PlaybackPreferences = PlaybackPreferences(),
     val offsetMs: Long = 0L,
     /** 服务端返回的弹幕条数 */
     val danmakuCount: Int = 0,
@@ -127,6 +134,8 @@ class PlayerViewModel @Inject constructor(
     private val credentialRepository: DandanplayCredentialRepository,
     private val preferenceStore: DanmakuPreferenceStore,
     private val subtitleStore: SubtitlePreferenceStore,
+    private val playbackStore: PlaybackPreferenceStore,
+    private val playbackYieldGate: PlaybackYieldGate,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -138,6 +147,18 @@ class PlayerViewModel @Inject constructor(
 
     /** 记录哪个 mediaFileId 已启动过弹幕识别/拉取，防止偏好流重复触发。 */
     private var danmakuWorkStartedForId: Long? = null
+
+    /** 记录哪个 mediaFileId 已完成外置字体加载/确认无需加载，关闭 ASS 特效起播时延迟到开启再加载。 */
+    private var externalFontsLoadedForId: Long? = null
+
+    /** 用于向后台批量识别宣告本播放页正在积极播片。 */
+    private val yieldToken = Any()
+
+    /** 由播放器回调回传的精确时长（ms），供未匹配视频复用免去 MediaMetadataRetriever 二次探测。 */
+    private var knownDurationMs: Long = 0L
+
+    /** 当前挂起或运行中的弹幕识别管线任务，切集或手动重识时先取消旧任务。 */
+    private var danmakuPipelineJob: Job? = null
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -162,6 +183,11 @@ class PlayerViewModel @Inject constructor(
                 _state.update { it.copy(subtitlePrefs = prefs) }
             }
         }
+        viewModelScope.launch {
+            playbackStore.preferences.collect { prefs ->
+                _state.update { it.copy(playbackPrefs = prefs) }
+            }
+        }
         loadMedia()
     }
 
@@ -181,11 +207,20 @@ class PlayerViewModel @Inject constructor(
             if (target != mediaFileId) return@launch
             currentEntity = entity
             danmakuWorkStartedForId = null
+            externalFontsLoadedForId = null
+            knownDurationMs = 0L
+            danmakuPipelineJob?.cancel()
+            danmakuPipelineJob = null
 
             val prefs = preferenceStore.preferences.first()
+            val subtitlePrefs = subtitleStore.preferences.first()
             val offset = danmakuRepository.danmakuOffset(target)
             val startPosition = danmakuRepository.playPosition(target)
-            val (externalSubtitles, externalFonts) = loadSidecarAssets(entity)
+            val (externalSubtitles, externalFonts, fontsResolved) =
+                loadSidecarAssets(entity, loadFonts = subtitlePrefs.assNativeStyleEnabled)
+            if (fontsResolved && target == mediaFileId) {
+                externalFontsLoadedForId = target
+            }
             val playlist = loadPlaylist(entity)
             val (animeTitle, episodeTitle) = matchRepository.findCatalogLabel(entity.animeId, entity.episodeId)
             val cachedCandidates = if (entity.episodeId == null) {
@@ -232,7 +267,7 @@ class PlayerViewModel @Inject constructor(
             // 闸门 1：用户关闭了弹幕时零请求、零哈希计算；中途打开开关再按需加载
             if (!prefs.enabled) return@launch
 
-            startDanmakuPipeline(entity, prefs)
+            launchDanmakuPipeline(entity, prefs)
         }
     }
 
@@ -241,7 +276,8 @@ class PlayerViewModel @Inject constructor(
         prefs: DanmakuPreferences,
         forceIdentify: Boolean = false,
     ) {
-        viewModelScope.launch {
+        danmakuPipelineJob?.cancel()
+        danmakuPipelineJob = viewModelScope.launch {
             startDanmakuPipeline(entity, prefs, forceIdentify)
         }
     }
@@ -265,6 +301,23 @@ class PlayerViewModel @Inject constructor(
         if (!forceIdentify && prefs.autoIdentifyMode == AutoIdentifyMode.MANUAL_ONLY) {
             updateIfCurrent(target) { it.copy(danmakuStatus = UiText.res(R.string.player_status_manual_only)) }
             return
+        }
+
+        if (AutoIdentifyDeferPolicy.shouldDefer(
+                episodeId = entity.episodeId,
+                matchType = entity.matchType,
+                matchState = entity.matchState,
+                matchCheckedAt = entity.matchCheckedAt,
+                forceIdentify = forceIdentify,
+                nowMs = System.currentTimeMillis(),
+            )
+        ) {
+            delay(AutoIdentifyDeferPolicy.AUTO_IDENTIFY_DEFER_MS)
+            if (target != mediaFileId) return
+            if (!_state.value.danmakuEnabled) {
+                if (danmakuWorkStartedForId == target) danmakuWorkStartedForId = null
+                return
+            }
         }
 
         updateIfCurrent(target) { it.copy(danmakuStatus = UiText.res(R.string.player_status_identifying)) }
@@ -352,6 +405,7 @@ class PlayerViewModel @Inject constructor(
                 entity = entity,
                 skipNonAnime = skipNonAnime,
                 force = force,
+                knownDurationMs = knownDurationMs,
             )
         ) {
             is AutoIdentifyResult.Matched -> {
@@ -472,6 +526,10 @@ class PlayerViewModel @Inject constructor(
         this.mediaFileId = mediaFileId
         this.currentEntity = null
         this.danmakuWorkStartedForId = null
+        this.externalFontsLoadedForId = null
+        this.knownDurationMs = 0L
+        this.danmakuPipelineJob?.cancel()
+        this.danmakuPipelineJob = null
 
         // 先把状态清成「准备中」，让 UI 立刻退出上一集的弹幕与进度；
         // uri 置空会让播放侧的 LaunchedEffect 等新 uri 到位后再起播
@@ -712,10 +770,28 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun setSubtitleAssNativeStyleEnabled(enabled: Boolean) {
-        _state.update {
-            it.copy(subtitlePrefs = it.subtitlePrefs.copy(assNativeStyleEnabled = enabled))
+        val entity = currentEntity
+        val target = mediaFileId
+        if (!enabled || externalFontsLoadedForId == target || entity == null || entity.id != target) {
+            _state.update {
+                it.copy(subtitlePrefs = it.subtitlePrefs.copy(assNativeStyleEnabled = enabled))
+            }
+            viewModelScope.launch { subtitleStore.setAssNativeStyleEnabled(enabled) }
+            return
         }
-        viewModelScope.launch { subtitleStore.setAssNativeStyleEnabled(enabled) }
+        viewModelScope.launch {
+            val fonts = loadExternalFonts(entity, _state.value.externalSubtitles)
+            if (target == mediaFileId) {
+                externalFontsLoadedForId = target
+            }
+            updateIfCurrent(target) {
+                it.copy(
+                    externalFonts = fonts,
+                    subtitlePrefs = it.subtitlePrefs.copy(assNativeStyleEnabled = true),
+                )
+            }
+            subtitleStore.setAssNativeStyleEnabled(true)
+        }
     }
 
     /** 把当前字幕样式整体写回 DataStore（滑杆松手 / 切换开关 / 面板关闭时调用）。 */
@@ -735,6 +811,13 @@ class PlayerViewModel @Inject constructor(
             preferenceStore.reset()
             subtitleStore.reset()
         }
+    }
+
+    fun setHdrBoostDisabled(disabled: Boolean) {
+        _state.update {
+            it.copy(playbackPrefs = it.playbackPrefs.copy(hdrBoostDisabled = disabled))
+        }
+        viewModelScope.launch { playbackStore.setHdrBoostDisabled(disabled) }
     }
 
     // ── 时轴偏移（文档 §8.6）─────────────────────────────────────
@@ -777,6 +860,19 @@ class PlayerViewModel @Inject constructor(
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
+    fun setPlaybackActive(active: Boolean) {
+        playbackYieldGate.setPlaybackActive(yieldToken, active)
+    }
+
+    fun reportPlaybackDuration(durationMs: Long) {
+        if (durationMs > 0L) knownDurationMs = durationMs
+    }
+
+    override fun onCleared() {
+        playbackYieldGate.setPlaybackActive(yieldToken, false)
+        super.onCleared()
+    }
+
     private fun describe(failure: ApiResult.Failure): UiText = when {
         failure.isCredentialMissing -> UiText.res(R.string.player_status_credential_missing)
         failure.isAuthFailure -> UiText.res(R.string.player_error_auth_failed)
@@ -787,10 +883,18 @@ class PlayerViewModel @Inject constructor(
         else -> UiText.res(R.string.player_error_load_failed, failure.message)
     }
 
+    private data class SidecarAssetsResult(
+        val subtitles: List<ExternalSubtitleSource>,
+        val fonts: List<ExternalFontSource>,
+        val fontsResolved: Boolean,
+    )
+
     private suspend fun loadSidecarAssets(
         entity: MediaFileEntity,
-    ): Pair<List<ExternalSubtitleSource>, List<ExternalFontSource>> = withContext(Dispatchers.IO) {
-        val localPath = resolveLocalVideoPath(entity) ?: return@withContext emptyList<ExternalSubtitleSource>() to emptyList()
+        loadFonts: Boolean,
+    ): SidecarAssetsResult = withContext(Dispatchers.IO) {
+        val localPath = resolveLocalVideoPath(entity)
+            ?: return@withContext SidecarAssetsResult(emptyList(), emptyList(), fontsResolved = true)
         val subtitles = SidecarSubtitleFinder.findSubtitles(localPath).mapNotNull { item ->
             val mimeType = SubtitleMimeTypes.fromExtension(item.extension) ?: return@mapNotNull null
             ExternalSubtitleSource(
@@ -800,6 +904,30 @@ class PlayerViewModel @Inject constructor(
                 label = item.label,
             )
         }
+        val mayUseAss = subtitles.any { SubtitleMimeTypes.isAssFormat(it.mimeType, null) } ||
+            SubtitleMimeTypes.isAssCapableContainerPath(localPath)
+        if (!mayUseAss) {
+            return@withContext SidecarAssetsResult(subtitles, emptyList(), fontsResolved = true)
+        }
+        if (!loadFonts) {
+            return@withContext SidecarAssetsResult(subtitles, emptyList(), fontsResolved = false)
+        }
+        val fonts = readExternalFonts(localPath)
+        SidecarAssetsResult(subtitles, fonts, fontsResolved = true)
+    }
+
+    private suspend fun loadExternalFonts(
+        entity: MediaFileEntity,
+        subtitles: List<ExternalSubtitleSource>,
+    ): List<ExternalFontSource> = withContext(Dispatchers.IO) {
+        val localPath = resolveLocalVideoPath(entity) ?: return@withContext emptyList()
+        val mayUseAss = subtitles.any { SubtitleMimeTypes.isAssFormat(it.mimeType, null) } ||
+            SubtitleMimeTypes.isAssCapableContainerPath(localPath)
+        if (!mayUseAss) return@withContext emptyList()
+        readExternalFonts(localPath)
+    }
+
+    private fun readExternalFonts(localPath: String): List<ExternalFontSource> {
         val fonts = ArrayList<ExternalFontSource>()
         var totalFontBytes = 0L
         for (font in SidecarSubtitleFinder.findFonts(localPath)) {
@@ -810,7 +938,7 @@ class PlayerViewModel @Inject constructor(
             totalFontBytes += bytes.size
             fonts += ExternalFontSource(name = font.fileName, bytes = bytes)
         }
-        subtitles to fonts
+        return fonts
     }
 
     private fun resolveLocalVideoPath(entity: MediaFileEntity): String? {

@@ -37,4 +37,16 @@ class SubtitleMimeTypesTest {
         assertEquals("chi", SolidPlayer.subtitleTrackLabel("  ", "chi", 0))
         assertEquals("字幕 2", SolidPlayer.subtitleTrackLabel(null, "", 1))
     }
+
+    @Test
+    fun `isAssCapableContainerPath 仅对 MKV 和 WebM 系列容器返回 true`() {
+        assertTrue(SubtitleMimeTypes.isAssCapableContainerPath("/movies/episode01.mkv"))
+        assertTrue(SubtitleMimeTypes.isAssCapableContainerPath("episode01.MKV"))
+        assertTrue(SubtitleMimeTypes.isAssCapableContainerPath("subtitles.mks"))
+        assertTrue(SubtitleMimeTypes.isAssCapableContainerPath("clip.webm"))
+        assertFalse(SubtitleMimeTypes.isAssCapableContainerPath("video.mp4"))
+        assertFalse(SubtitleMimeTypes.isAssCapableContainerPath("video.mov"))
+        assertFalse(SubtitleMimeTypes.isAssCapableContainerPath("stream.ts"))
+        assertFalse(SubtitleMimeTypes.isAssCapableContainerPath(null))
+    }
 }

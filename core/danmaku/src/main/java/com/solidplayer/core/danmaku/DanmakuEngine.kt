@@ -30,14 +30,24 @@ class DanmakuEngine(private val view: DanmakuView) {
         override fun onPositionDiscontinuity(newPositionMs: Long) {
             // seek / 快进快退 / 播放器重建：必须重置时间轴游标（文档 §8.6）
             view.renderer.reset()
+            view.requestRenderAndSync()
         }
 
-        override fun onPlaybackStateChanged(isPlaying: Boolean) = Unit
+        override fun onPlaybackStateChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                view.requestRenderAndSync()
+            } else {
+                view.stop()
+            }
+        }
 
-        override fun onSpeedChanged(speed: Float) = Unit
+        override fun onSpeedChanged(speed: Float) {
+            view.rescheduleIfSleeping()
+        }
 
         override fun onVideoSizeChanged(width: Int, height: Int) {
             view.renderer.reset()
+            view.requestRenderAndSync()
         }
     }
 
@@ -61,24 +71,30 @@ class DanmakuEngine(private val view: DanmakuView) {
         this.clock = clock
         clock.addListener(listener)
         // 唯一的时钟来源：播放器 currentPosition（文档 §8.3）
-        view.bindPositionProvider { this.clock?.positionMs ?: 0L }
-        view.start()
+        view.bindClockProviders(
+            position = { this.clock?.positionMs ?: 0L },
+            isPlaying = { this.clock?.isPlaying == true },
+            speed = { this.clock?.speed ?: 1f },
+        )
+        view.requestRenderAndSync()
     }
 
     fun detach() {
         clock?.removeListener(listener)
         clock = null
-        view.bindPositionProvider(null)
+        view.bindClockProviders(position = null, isPlaying = null, speed = null)
         view.stop()
     }
 
     fun setTimeline(timeline: DanmakuTimeline) {
         view.renderer.setTimeline(timeline)
+        view.requestRenderAndSync()
     }
 
     fun setConfig(config: DanmakuConfig) {
         this.config = config
         view.renderer.setConfig(config, density)
+        view.requestRenderAndSync()
     }
 
     /**
@@ -86,6 +102,7 @@ class DanmakuEngine(private val view: DanmakuView) {
      */
     fun setOffset(offsetMs: Long) {
         view.renderer.setOffset(offsetMs)
+        view.requestRenderAndSync()
     }
 
     fun nudgeOffset(deltaMs: Long) {

@@ -7,6 +7,26 @@
 
 ---
 
+## 0.5.28（versionCode 39）· 2026-12-10
+
+### 优化
+
+- **全面降低手机端视频播放功耗（P0 / P1 / P2）**：
+  - **P0（消除窗口高频空刷与 CPU 空转）**：
+    - `:core:danmaku` 新增 `DanmakuFrameScheduler`，实现弹幕按需 VSync 启停、暂停/关闭/空轴自动停机并置 `View.GONE`、空档按倍速精确休眠（防 `DRIFT_RESET_MS` 误重置）、高刷屏 60fps 节流与 Android 15+ `requestedFrameRate` 提示，并复用 `rasterCanvas` / `fontMetrics` 与 `bitmap.prepareToDraw()`。
+    - `PlayerScreen` 将 200ms 进度轮询收紧至控制栏可见且播放态，拆出 `PlayerTimeRow`（按秒重组）并将 `PlayerProgressBar` 下沉至 `Canvas` 绘制阶段零重组。
+    - `AssSubtitleOverlayView` 增加隐藏/空轨零唤醒短路与 `AssFrameSizeTracker`（仅尺寸/实例变化跨 JNI 调用 `setFrameSize`），`SolidPlayer.MAX_ASS_RENDER_PIXELS` 下调至 `1920 × 1080`，`AssSupport` 通过 `MatroskaZlibInflater` + `ReleasingAssMatroskaExtractor` 复用原生 `Inflater`，外置字体改为按需/懒加载。
+  - **P1（解码观测、缓冲/音频与显示控电）**：
+    - `:core:player` 新增 `VideoPlaybackStats` / `VideoDecoderClassifier` 实时识别硬解/软解、编码、分辨率、帧率与 HDR；配置本地迟滞缓冲 `DefaultLoadControl`（15s–60s、回溯 0ms）、`AudioAttributes(USAGE_MEDIA, AUDIO_CONTENT_TYPE_MOVIE)` 与音频焦点并关闭平台诊断会话。
+    - `:core:data` 新增 `PlaybackPreferenceStore`（`hdrBoostDisabled`，零 Migration）。
+    - `PlayerScreen` 新增 `DisplayRefreshRatePolicy` 无感刷新率匹配（LTPO 24/48/60Hz，弹幕开启 60Hz，交互/暂停归零）、左半屏竖滑亮度手势与中央浮层（合入单 `awaitEachGesture`，避开上下 48dp 边缘）、HDR 峰值增亮抑制（`COLOR_MODE_DEFAULT` + Android 15+ `desiredHdrHeadroom = 1.0f`），并在侧边面板新增「播放与省电」卡片（含软解告警）。
+  - **P2（起播削峰与后台避让）**：
+    - `:core:data` 新增 `PlaybackYieldGate`，前台播放视频期间暂缓 `LibraryIdentifyCoordinator` 的后台 16MB MD5 哈希与批量请求，暂停或退页自动续跑。
+    - `PlayerViewModel` 新增 `AutoIdentifyDeferPolicy` 对需读盘/联网的未匹配条目延迟 1.5s 启动识别，并将 ExoPlayer 解析的 `durationMs` 复用至非影视预检与 `MediaRepository.fingerprint()`，免去 `MediaMetadataRetriever` 二次容器探测。
+  - 新增纯 JVM 单元测试：`DanmakuFrameSchedulerTest`、`VideoDecoderClassifierTest`、`PlaybackPollingPolicyTest`、`PlaybackPowerPolicyTest`、`PlaybackYieldGateTest`，并扩充 `AssSubtitleOverlayTest`、`ZlibSubtitleBlockTest`、`SubtitleMimeTypesTest`。
+
+---
+
 ## 0.5.27（versionCode 38）· 2026-12-09
 
 ### 修复与变更

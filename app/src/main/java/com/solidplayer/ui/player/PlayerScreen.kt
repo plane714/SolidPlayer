@@ -7,7 +7,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.TypedValue
+import android.view.Display
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -52,6 +54,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -81,7 +84,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +107,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -122,6 +128,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -140,11 +147,13 @@ import com.solidplayer.core.danmaku.render.DanmakuView
 import com.solidplayer.core.data.network.dto.MatchResultV2
 import com.solidplayer.core.data.preference.DanmakuPreferenceCodec
 import com.solidplayer.core.data.preference.DanmakuPreferences
+import com.solidplayer.core.data.preference.PlaybackPreferences
 import com.solidplayer.core.data.preference.SubtitleLanguage
 import com.solidplayer.core.data.preference.SubtitlePreferenceCodec
 import com.solidplayer.core.data.preference.SubtitlePreferences
 import com.solidplayer.core.player.SolidPlayer
 import com.solidplayer.core.player.SubtitleTrackOption
+import com.solidplayer.core.player.VideoPlaybackStats
 import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.theme.ExpressiveTheme
 import com.solidplayer.ui.theme.LocalOverlayColorScheme
@@ -209,10 +218,18 @@ private fun Tracks.hasVideoTrack(): Boolean = groups.any { it.type == C.TRACK_TY
  * 进度条位置轮询间隔。
  *
  * 200ms 是「肉眼看不出跳格」与「不白白唤醒主线程」之间的折中。
- * 位置读数本身是 O(1)（直接读播放器的 currentPosition），
- * 写回 State 时若值未变 Compose 不会触发重组，所以暂停时轮询也不产生任何绘制。
+ * 仅在控制栏可见、设置面板未遮挡、正在播放且未在拖动时轮询（见 [shouldPollPlaybackProgress]）；
+ * 控制栏隐藏或暂停期间零唤醒。
  */
 private const val POSITION_POLL_MS = 200L
+
+/** 是否允许启动 200ms 周期性进度轮询（纯函数，可直接 JVM 单测）。 */
+internal fun shouldPollPlaybackProgress(
+    controlsVisible: Boolean,
+    showSettings: Boolean,
+    playing: Boolean,
+    scrubbing: Boolean,
+): Boolean = controlsVisible && !showSettings && playing && !scrubbing
 
 /** 倍速候选。 */
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
@@ -404,6 +421,12 @@ fun PlayerScreen(
     var accelerating by remember { mutableStateOf(false) }
     /** 横滑调进度的浮层内容；null 表示当前没在横滑 */
     var seekPreview by remember { mutableStateOf<SeekPreview?>(null) }
+    /** 左侧竖滑调亮度的临时浮层（0.01..1.0）；null 表示当前未在调节 */
+    var brightnessPreview by remember { mutableStateOf<Float?>(null) }
+    /** 当前视频轨解码与信号统计（硬解/软解、帧率、HDR）。 */
+    var videoStats by remember { mutableStateOf(solidPlayer.currentVideoStats) }
+    /** 当前生效的无感刷新率（Hz，0f 表示跟随系统）。 */
+    var activeRefreshRateHz by remember { mutableFloatStateOf(0f) }
     /** 方向策略；默认跟随系统（尊重系统方向锁定），不强制旋转 */
     var orientationMode by remember { mutableStateOf(OrientationMode.FOLLOW) }
 
@@ -423,6 +446,13 @@ fun PlayerScreen(
     // ── 沉浸式：隐藏系统栏（方向交给用户/传感器）──────────────────
     // 这套逻辑挂在本 Composable 上而不是导航路由上，且不随「下一集」重跑，
     // 因此切集时不会出现方向翻转与系统栏闪现。
+    val initialColorMode = remember(activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activity?.window?.colorMode
+        } else {
+            null
+        }
+    }
     DisposableEffect(Unit) {
         val window = activity?.window
         if (window != null) {
@@ -435,6 +465,30 @@ fun PlayerScreen(
         }
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (window != null) {
+                val attrs = window.attributes
+                var attrsChanged = false
+                if (attrs.preferredRefreshRate != 0f) {
+                    attrs.preferredRefreshRate = 0f
+                    attrsChanged = true
+                }
+                if (attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    attrsChanged = true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                    attrs.desiredHdrHeadroom != 0f
+                ) {
+                    attrs.desiredHdrHeadroom = 0f
+                    attrsChanged = true
+                }
+                if (attrsChanged) {
+                    window.attributes = attrs
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && initialColorMode != null) {
+                    window.colorMode = initialColorMode
+                }
+            }
             // 只把系统栏显示回来，**不要**再把 setDecorFitsSystemWindows 还原成 true：
             // edge-to-edge 已由 MainActivity.enableEdgeToEdge() 全局生效，还原会让
             // 退出播放页后整个 App（首页/详情页）退回非 edge-to-edge 布局。
@@ -461,7 +515,7 @@ fun PlayerScreen(
         activity?.requestedOrientation = orientationMode.activityOrientation
     }
 
-    // 播放中不让屏幕熄灭；暂停/后台交给系统正常休眠
+    // 播放中不让屏幕熄灭；暂停/后台交给系统正常休眠，同时让后台批量识别暂避播放高峰
     DisposableEffect(playing) {
         val window = activity?.window
         if (playing) {
@@ -469,7 +523,11 @@ fun PlayerScreen(
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        viewModel.setPlaybackActive(playing)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            viewModel.setPlaybackActive(false)
+        }
     }
 
     // ── 退到后台 / 熄屏：自动暂停（文档 §33）─────────────────────
@@ -514,6 +572,8 @@ fun PlayerScreen(
 
     // ── 播放状态：来自播放器回调，不靠按钮点击手动维护 ────────────
     // （原来只在点按钮时翻转 isPlaying，视频播完或拔耳机自动暂停后图标不会跟着变）
+    val scrubbingRef = rememberUpdatedState(scrubbing)
+    val durationRef = rememberUpdatedState(durationMs)
     DisposableEffect(solidPlayer) {
         val player = solidPlayer.player
         val listener = object : Player.Listener {
@@ -525,13 +585,33 @@ fun PlayerScreen(
                 when (playbackState) {
                     Player.STATE_READY -> {
                         ended = false
-                        durationMs = player.safeDuration()
+                        val d = player.safeDuration()
+                        durationMs = d
+                        if (d > 0L) viewModel.reportPlaybackDuration(d)
                     }
 
                     Player.STATE_ENDED -> {
                         ended = true
                         controlsVisible = true
                     }
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                player.safeDuration().takeIf { it > 0L }?.let { d ->
+                    durationMs = d
+                    viewModel.reportPlaybackDuration(d)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (scrubbingRef.value == null) {
+                    positionMs = player.currentPosition
+                    bufferedMs = player.bufferedPosition
                 }
             }
 
@@ -547,8 +627,63 @@ fun PlayerScreen(
             }
         }
         player.addListener(listener)
-        player.safeDuration().takeIf { it > 0L }?.let { durationMs = it }
-        onDispose { player.removeListener(listener) }
+        solidPlayer.setOnVideoStatsChangedListener { videoStats = it }
+        player.safeDuration().takeIf { it > 0L }?.let { d ->
+            durationMs = d
+            viewModel.reportPlaybackDuration(d)
+        }
+        onDispose {
+            solidPlayer.setOnVideoStatsChangedListener(null)
+            player.removeListener(listener)
+        }
+    }
+
+    // ── 无缝刷新率匹配 & HDR 峰值增亮抑制 ──────────────────────
+    val danmakuActive = state.danmakuEnabled && state.timeline != null && !state.timeline!!.isEmpty
+    val controlsInteractive = controlsVisible || showSettings || seekPreview != null ||
+        brightnessPreview != null || accelerating
+    LaunchedEffect(
+        activity,
+        videoStats.frameRate,
+        playing,
+        controlsInteractive,
+        danmakuActive,
+    ) {
+        val act = activity ?: return@LaunchedEffect
+        val window = act.window ?: return@LaunchedEffect
+        val targetRate = DisplayRefreshRatePolicy.selectPreferredRefreshRate(
+            videoFps = videoStats.frameRate,
+            playing = playing,
+            controlsInteractive = controlsInteractive,
+            danmakuActive = danmakuActive,
+            candidateRates = act.seamlessRefreshRates(),
+        )
+        activeRefreshRateHz = targetRate
+        val attrs = window.attributes
+        if (attrs.preferredRefreshRate != targetRate) {
+            attrs.preferredRefreshRate = targetRate
+            window.attributes = attrs
+        }
+    }
+
+    LaunchedEffect(activity, state.playbackPrefs.hdrBoostDisabled) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val disabled = state.playbackPrefs.hdrBoostDisabled
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = if (disabled) {
+                ActivityInfo.COLOR_MODE_DEFAULT
+            } else {
+                initialColorMode ?: ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val desiredHeadroom = if (disabled) 1.0f else 0f
+            val attrs = window.attributes
+            if (attrs.desiredHdrHeadroom != desiredHeadroom) {
+                attrs.desiredHdrHeadroom = desiredHeadroom
+                window.attributes = attrs
+            }
+        }
     }
 
     // ── 起播：交给 PlayerSurface 与 PresentationState 同步首帧与比例 ──
@@ -559,6 +694,9 @@ fun PlayerScreen(
         val uri = state.uri ?: return@LaunchedEffect
         playbackError = null
         audioOnly = false
+        durationMs = 0L
+        bufferedMs = 0L
+        positionMs = state.startPositionMs
         val shouldAutoPlay = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         solidPlayer.setMedia(
             uri = Uri.parse(uri),
@@ -578,7 +716,10 @@ fun PlayerScreen(
         if (state.uri == null) return@LaunchedEffect
         val desired = state.subtitlePrefs.assNativeStyleEnabled
         if (solidPlayer.assNativeStyleEnabled != desired) {
-            solidPlayer.setAssNativeStyleEnabled(desired)
+            solidPlayer.setAssNativeStyleEnabled(
+                enabled = desired,
+                externalFonts = if (desired) state.externalFonts else null,
+            )
             assOverlayActive = solidPlayer.isAssOverlayActive()
         }
     }
@@ -588,18 +729,23 @@ fun PlayerScreen(
         mediaSession.updateMetadata(state.fileName, episodeLabelText.orEmpty())
     }
 
-    // 进度与缓冲位置轮询（拖动期间让位给手指）
-    val scrubbingRef = rememberUpdatedState(scrubbing)
-    val durationRef = rememberUpdatedState(durationMs)
-    LaunchedEffect(solidPlayer) {
+    // 进度与缓冲位置按需轮询：仅控制栏可见且正在播放时运行；隐藏/暂停期间零唤醒
+    val controlsShown = controlsVisible && !showSettings
+    val isScrubbing = scrubbing != null
+    LaunchedEffect(solidPlayer, controlsShown, playing, isScrubbing) {
+        if (!controlsShown || isScrubbing) return@LaunchedEffect
         val player = solidPlayer.player
+        positionMs = player.currentPosition
+        bufferedMs = player.bufferedPosition
+        if (durationMs <= 0L) durationMs = player.safeDuration()
+        if (!shouldPollPlaybackProgress(controlsVisible, showSettings, playing, isScrubbing)) {
+            return@LaunchedEffect
+        }
         while (true) {
-            if (scrubbingRef.value == null) {
-                positionMs = player.currentPosition
-                bufferedMs = player.bufferedPosition
-                if (durationMs <= 0L) durationMs = player.safeDuration()
-            }
             delay(POSITION_POLL_MS)
+            positionMs = player.currentPosition
+            bufferedMs = player.bufferedPosition
+            if (durationMs <= 0L) durationMs = player.safeDuration()
         }
     }
 
@@ -822,28 +968,43 @@ fun PlayerScreen(
             // 四种手势必须在**同一个 awaitEachGesture 循环**里判定：拆成多个 pointerInput
             // 会互相消费事件（拖动一旦被别人消费，判定期就会把这一手势当成「事件被吃掉」，
             // 反过来又触发长按加速）。
+            val verticalEdgeMarginPx = with(LocalDensity.current) { 48.dp.toPx() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(solidPlayer, showSettings) {
+                    .pointerInput(solidPlayer, showSettings, activity) {
                         if (showSettings) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
 
                             // ── 判定期：在「长按阈值」之内先看手指往哪走 ──────────
-                            // 三种去向：抬手（单击 / 双击候选）、横向超过 slop（拖动调进度）、
-                            // 超时未动（长按加速）。
+                            // 去向：抬手（单击 / 双击候选）、横向滑动（调进度）、
+                            // 左侧竖滑（调亮度）、超时未动（长按 3 倍速）。
                             var dx = 0f
-                            var horizontalDrag = false
+                            var dy = 0f
+                            var dragMode = PlayerGestureMath.DragGestureMode.NONE
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            val height = size.height.toFloat().coerceAtLeast(1f)
                             val timedOut = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                 while (true) {
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null || !change.pressed) break
                                     dx = change.position.x - down.position.x
-                                    if (abs(dx) > viewConfiguration.touchSlop) {
-                                        horizontalDrag = true
+                                    dy = change.position.y - down.position.y
+                                    val classified = PlayerGestureMath.classifyDragGesture(
+                                        dx = dx,
+                                        dy = dy,
+                                        touchSlop = viewConfiguration.touchSlop,
+                                        downX = down.position.x,
+                                        downY = down.position.y,
+                                        width = width,
+                                        height = height,
+                                        verticalEdgeMarginPx = verticalEdgeMarginPx,
+                                    )
+                                    if (classified != PlayerGestureMath.DragGestureMode.NONE) {
+                                        dragMode = classified
                                         break
                                     }
                                 }
@@ -863,13 +1024,12 @@ fun PlayerScreen(
                                     }
                                 }
 
-                                horizontalDrag -> {
+                                dragMode == PlayerGestureMath.DragGestureMode.HORIZONTAL_SEEK -> {
                                     // 拖动中只更新浮层与进度条，**松手才 seek** ——
                                     // 每拖一像素就 seek 一次会让播放器反复重建缓冲区，表现为卡顿
                                     // （与手绘进度条同一条约定）。
                                     val duration = durationRef.value
                                     val startPosition = solidPlayer.player.currentPosition
-                                    val width = size.width.toFloat().coerceAtLeast(1f)
                                     var target: Long? = null
                                     while (true) {
                                         val event = awaitPointerEvent()
@@ -892,6 +1052,51 @@ fun PlayerScreen(
                                         solidPlayer.seekTo(it)
                                         positionMs = it
                                     }
+                                }
+
+                                dragMode == PlayerGestureMath.DragGestureMode.LEFT_BRIGHTNESS -> {
+                                    val window = activity?.window
+                                    val startBrightness = if (window != null) {
+                                        val current = window.attributes.screenBrightness
+                                        if (current >= 0f) {
+                                            current.coerceIn(
+                                                PlayerGestureMath.MIN_BRIGHTNESS,
+                                                PlayerGestureMath.MAX_BRIGHTNESS,
+                                            )
+                                        } else {
+                                            readSystemBrightnessFraction(context)
+                                        }
+                                    } else {
+                                        0.5f
+                                    }
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!change.pressed) break
+                                            change.consume()
+                                            dy = change.position.y - down.position.y
+                                            val next = PlayerGestureMath.computeAdjustedBrightness(
+                                                startBrightness = startBrightness,
+                                                deltaY = dy,
+                                                containerHeightPx = height,
+                                            )
+                                            brightnessPreview = next
+                                            if (window != null) {
+                                                val attrs = window.attributes
+                                                if (attrs.screenBrightness != next) {
+                                                    attrs.screenBrightness = next
+                                                    window.attributes = attrs
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        brightnessPreview = null
+                                    }
+                                }
+
+                                dragMode == PlayerGestureMath.DragGestureMode.IGNORED_VERTICAL -> {
+                                    waitForUpOrCancellation()
                                 }
 
                                 // 抬手：等一个双击窗口。等到了是双击（播放/暂停），等不到是单击（切控制层）。
@@ -944,10 +1149,10 @@ fun PlayerScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
                 PlayerBottomBar(
-                    positionMs = positionMs,
+                    positionMsProvider = { positionMs },
                     durationMs = durationMs,
-                    bufferedMs = bufferedMs,
-                    scrubbingFraction = scrubbing,
+                    bufferedMsProvider = { bufferedMs },
+                    scrubbingFractionProvider = { scrubbing },
                     playing = playing,
                     compact = compact,
                     danmakuEnabled = state.danmakuEnabled,
@@ -1036,6 +1241,35 @@ fun PlayerScreen(
                 }
             }
 
+            brightnessPreview?.let { brightness ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(color = Color(0xCC000000), shape = MaterialTheme.shapes.small)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BrightnessMedium,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.player_overlay_brightness,
+                                PlayerGestureMath.brightnessPercent(brightness),
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
@@ -1055,6 +1289,9 @@ fun PlayerScreen(
                 cachedCandidates = state.cachedCandidates,
                 prefs = state.danmakuPrefs,
                 subtitlePrefs = state.subtitlePrefs,
+                playbackPrefs = state.playbackPrefs,
+                videoStats = videoStats,
+                activeRefreshRateHz = activeRefreshRateHz,
                 assOverlayActive = assOverlayActive,
                 blockedCount = state.blockedCount,
                 offsetMs = state.offsetMs,
@@ -1069,6 +1306,7 @@ fun PlayerScreen(
                 onSubtitleAssNativeStyleChange = viewModel::setSubtitleAssNativeStyleEnabled,
                 onSubtitleTextSizeChange = viewModel::setSubtitleTextSizeSp,
                 onSubtitleOutlineChange = viewModel::setSubtitleOutlineEnabled,
+                onHdrBoostDisabledChange = viewModel::setHdrBoostDisabled,
                 // 滑杆松手 / 开关切换 / 面板关闭时落库。拖动过程中只改内存，见 PlayerViewModel 里的说明。
                 onCommitStyle = viewModel::persistDanmakuStyle,
                 onCommitSubtitleStyle = viewModel::persistSubtitleStyle,
@@ -1151,10 +1389,10 @@ private fun PlayerTopBar(
 /** 底部：时间、进度条、播放控制行。 */
 @Composable
 private fun PlayerBottomBar(
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     durationMs: Long,
-    bufferedMs: Long,
-    scrubbingFraction: Float?,
+    bufferedMsProvider: () -> Long,
+    scrubbingFractionProvider: () -> Float?,
     playing: Boolean,
     compact: Boolean,
     danmakuEnabled: Boolean,
@@ -1179,18 +1417,6 @@ private fun PlayerBottomBar(
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
 ) {
-    // 拖动中显示手指指向的位置，松手后回到播放器的真实位置
-    val shownPositionMs = scrubbingFraction?.let { (durationMs * it).toLong() } ?: positionMs
-    val playedFraction = if (durationMs > 0L) {
-        (shownPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val bufferedFraction = if (durationMs > 0L) {
-        (bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
     val iconButtonSize = if (compact) 44.dp else 48.dp
     // 集数标签是 ViewModel 产出的 UiText，在这里换成真正的文本
     val episodeLabelText = if (episodeLabel != null) episodeLabel.asString() else ""
@@ -1203,35 +1429,18 @@ private fun PlayerBottomBar(
             .padding(horizontal = 12.dp)
             .padding(top = if (compact) 16.dp else 24.dp, bottom = 4.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatTime(shownPositionMs),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-            )
-            Text(
-                text = stringResource(R.string.player_bottombar_duration, formatTime(durationMs)),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xB3FFFFFF),
-            )
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = episodeLabelText,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xB3FFFFFF),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        PlayerTimeRow(
+            durationMs = durationMs,
+            episodeLabelText = episodeLabelText,
+            positionMsProvider = positionMsProvider,
+            scrubbingFractionProvider = scrubbingFractionProvider,
+        )
 
         PlayerProgressBar(
-            playedFraction = playedFraction,
-            bufferedFraction = bufferedFraction,
+            durationMs = durationMs,
+            positionMsProvider = positionMsProvider,
+            bufferedMsProvider = bufferedMsProvider,
+            scrubbingFractionProvider = scrubbingFractionProvider,
             enabled = durationMs > 0L,
             onScrub = onScrub,
             onScrubFinished = onScrubFinished,
@@ -1310,17 +1519,67 @@ private fun PlayerBottomBar(
 }
 
 /**
+ * 隔离时间文案重组作用域：仅在「整秒」变化时才重组一次 Text，
+ * 避免 200ms 轮询顺带触发整个 [PlayerBottomBar] 按钮行重组。
+ */
+@Composable
+private fun PlayerTimeRow(
+    durationMs: Long,
+    episodeLabelText: String,
+    positionMsProvider: () -> Long,
+    scrubbingFractionProvider: () -> Float?,
+) {
+    val shownSeconds by remember(durationMs, positionMsProvider, scrubbingFractionProvider) {
+        derivedStateOf {
+            val ms = scrubbingFractionProvider()?.let { (durationMs * it).toLong() }
+                ?: positionMsProvider()
+            (ms / 1000L).coerceAtLeast(0L)
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatTime(shownSeconds * 1000L),
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+        )
+        Text(
+            text = stringResource(R.string.player_bottombar_duration, formatTime(durationMs)),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xB3FFFFFF),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = episodeLabelText,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xB3FFFFFF),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
  * 可拖动的进度条。
  *
  * 用 `Canvas` 手绘而不是 Material3 的 `Slider`：后者的轨道/滑块尺寸与内边距是为**表单**设计的，
  * 放进播放器要么过粗、要么靠 `Modifier.scale` 硬缩（连带把触摸区也缩掉）。
  *
+ * 在 `Canvas` 绘制阶段读取 [positionMsProvider] / [bufferedMsProvider] / [scrubbingFractionProvider]，
+ * 做到进度条推进零重组。
+ *
  * 触摸区高度 28dp，视觉轨道 3dp —— 手指按得准，画面看着细。
  */
 @Composable
 private fun PlayerProgressBar(
-    playedFraction: Float,
-    bufferedFraction: Float,
+    durationMs: Long,
+    positionMsProvider: () -> Long,
+    bufferedMsProvider: () -> Long,
+    scrubbingFractionProvider: () -> Float?,
     enabled: Boolean,
     onScrub: (Float) -> Unit,
     onScrubFinished: (Float) -> Unit,
@@ -1360,6 +1619,19 @@ private fun PlayerProgressBar(
                 }
             },
     ) {
+        val shownPositionMs = scrubbingFractionProvider()?.let { (durationMs * it).toLong() }
+            ?: positionMsProvider()
+        val playedFraction = if (durationMs > 0L) {
+            (shownPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val bufferedFraction = if (durationMs > 0L) {
+            (bufferedMsProvider().toFloat() / durationMs).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         val centerY = size.height / 2f
         val barHeight = 3.dp.toPx()
         val radius = thumbRadius.dp.toPx()
@@ -1378,20 +1650,20 @@ private fun PlayerProgressBar(
         drawRoundRect(
             color = bufferedColor,
             topLeft = Offset(left, centerY - barHeight / 2f),
-            size = segment(bufferedFraction.coerceIn(0f, 1f)),
+            size = segment(bufferedFraction),
             cornerRadius = corner,
         )
         drawRoundRect(
             color = accent,
             topLeft = Offset(left, centerY - barHeight / 2f),
-            size = segment(playedFraction.coerceIn(0f, 1f)),
+            size = segment(playedFraction),
             cornerRadius = corner,
         )
         if (radius > 0f) {
             drawCircle(
                 color = accent,
                 radius = radius,
-                center = Offset(left + barWidth * playedFraction.coerceIn(0f, 1f), centerY),
+                center = Offset(left + barWidth * playedFraction, centerY),
             )
         }
     }
@@ -1707,6 +1979,9 @@ private fun PlaySettingsPanel(
     cachedCandidates: List<MatchResultV2>,
     prefs: DanmakuPreferences,
     subtitlePrefs: SubtitlePreferences,
+    playbackPrefs: PlaybackPreferences,
+    videoStats: VideoPlaybackStats,
+    activeRefreshRateHz: Float,
     assOverlayActive: Boolean,
     blockedCount: Int,
     offsetMs: Long,
@@ -1721,6 +1996,7 @@ private fun PlaySettingsPanel(
     onSubtitleAssNativeStyleChange: (Boolean) -> Unit,
     onSubtitleTextSizeChange: (Int) -> Unit,
     onSubtitleOutlineChange: (Boolean) -> Unit,
+    onHdrBoostDisabledChange: (Boolean) -> Unit,
     onCommitStyle: () -> Unit,
     onCommitSubtitleStyle: () -> Unit,
     onApplyBlockRules: (String) -> Unit,
@@ -2066,7 +2342,137 @@ private fun PlaySettingsPanel(
                     style = MaterialTheme.typography.bodySmall,
                     color = Overlay.Hint,
                 )
+
+                SectionDivider()
+
+                SectionTitle(stringResource(R.string.player_panel_power_title))
+
+                PlaybackPowerCard(
+                    videoStats = videoStats,
+                    activeRefreshRateHz = activeRefreshRateHz,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.player_panel_hdr_boost_disable_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Overlay.Label,
+                        )
+                        Text(
+                            text = if (playbackPrefs.hdrBoostDisabled) {
+                                stringResource(R.string.player_panel_hdr_boost_disable_on)
+                            } else {
+                                stringResource(R.string.player_panel_hdr_boost_disable_off)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Overlay.Hint,
+                        )
+                    }
+                    Switch(
+                        checked = playbackPrefs.hdrBoostDisabled,
+                        onCheckedChange = onHdrBoostDisabledChange,
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.player_panel_brightness_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Overlay.Hint,
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackPowerCard(
+    videoStats: VideoPlaybackStats,
+    activeRefreshRateHz: Float,
+) {
+    val isSoftware = videoStats.isSoftwareFallback
+    val containerColor = if (isSoftware) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+    }
+    val titleColor = if (isSoftware) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        Overlay.Label
+    }
+    val bodyColor = if (isSoftware) {
+        MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+    } else {
+        Overlay.Hint
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val decoderStatus = when (videoStats.isHardwareAccelerated) {
+                true -> stringResource(R.string.player_panel_decoder_hw)
+                false -> stringResource(R.string.player_panel_decoder_sw)
+                null -> stringResource(R.string.player_panel_decoder_pending)
+            }
+            Text(
+                text = decoderStatus,
+                style = ExpressiveTheme.typography.bodyMediumEmphasized,
+                color = titleColor,
+            )
+
+            val signalParts = buildList {
+                videoStats.codecShortLabel?.let { add(it) }
+                if (videoStats.width > 0 && videoStats.height > 0) {
+                    add("${videoStats.width}×${videoStats.height}")
+                }
+                if (videoStats.frameRate > 0f) {
+                    add(String.format(Locale.US, "%.2ffps", videoStats.frameRate))
+                }
+                videoStats.hdrFormatLabel?.let { add(it) }
+            }
+            if (signalParts.isNotEmpty()) {
+                Text(
+                    text = signalParts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = bodyColor,
+                )
+            }
+
+            videoStats.decoderName?.let { name ->
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = bodyColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Text(
+                text = if (activeRefreshRateHz > 0f) {
+                    stringResource(
+                        R.string.player_panel_refresh_rate_matched,
+                        activeRefreshRateHz.roundToInt(),
+                    )
+                } else {
+                    stringResource(R.string.player_panel_refresh_rate_system)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = bodyColor,
+            )
         }
     }
 }
@@ -2405,10 +2811,8 @@ private fun VideoSurface(
                     }
                 },
                 update = { view ->
+                    // 仅由 setVisibility 在 false -> true 时主动补刷单帧，避免每次重组冗余唤醒工作线程
                     view.visibility = if (showAssOverlay) View.VISIBLE else View.INVISIBLE
-                    if (showAssOverlay) {
-                        solidPlayer.refreshAssFrame()
-                    }
                 },
             )
         }
@@ -2528,6 +2932,39 @@ private fun Context.findActivity(): Activity? {
         current = current.baseContext
     }
     return null
+}
+
+@Suppress("DEPRECATION")
+private fun Activity.seamlessRefreshRates(): List<Float> {
+    val display: Display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        this.display
+    } else {
+        windowManager.defaultDisplay
+    } ?: return emptyList()
+    val activeMode = display.mode ?: return emptyList()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val altRates = activeMode.alternativeRefreshRates
+        if (altRates.isNotEmpty()) {
+            return (altRates.toList() + activeMode.refreshRate).distinct()
+        }
+    }
+    return display.supportedModes
+        .filter {
+            it.physicalWidth == activeMode.physicalWidth &&
+                it.physicalHeight == activeMode.physicalHeight
+        }
+        .map { it.refreshRate }
+        .distinct()
+}
+
+private fun readSystemBrightnessFraction(context: Context): Float {
+    val raw = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+    }.getOrDefault(128)
+    return (raw / 255f).coerceIn(
+        PlayerGestureMath.MIN_BRIGHTNESS,
+        PlayerGestureMath.MAX_BRIGHTNESS,
+    )
 }
 
 /** `mm:ss`，超过一小时才带上小时位。 */

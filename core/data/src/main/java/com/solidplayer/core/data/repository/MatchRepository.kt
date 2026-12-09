@@ -159,6 +159,7 @@ class MatchRepository @Inject constructor(
         entity: MediaFileEntity,
         skipNonAnime: Boolean = true,
         force: Boolean = false,
+        knownDurationMs: Long = 0L,
     ): AutoIdentifyResult = withContext(io) {
         val now = System.currentTimeMillis()
         entity.episodeId?.let { existingEp ->
@@ -187,7 +188,7 @@ class MatchRepository @Inject constructor(
                 val verdict = DanmakuEligibilityClassifier.classify(
                     displayName = entity.displayName,
                     folderPath = entity.folderPath ?: entity.relativePath,
-                    durationMs = entity.durationMs,
+                    durationMs = if (knownDurationMs > 0L) knownDurationMs else entity.durationMs,
                 )
                 if (verdict is DanmakuEligibilityClassifier.Result.Skip) {
                     mediaFileDao.updateMatchState(entity.id, MatchState.SKIPPED_AUTO, now, now)
@@ -209,7 +210,7 @@ class MatchRepository @Inject constructor(
 
         val entry = mediaRepository.toEntry(entity)
         val fingerprint = try {
-            mediaRepository.fingerprint(entry)
+            mediaRepository.fingerprint(entry, knownDurationMs)
         } catch (e: Exception) {
             return@withContext AutoIdentifyResult.Failed(
                 ApiResult.Failure(ApiResult.CODE_UNKNOWN, "读取文件失败：${e.message}", e),
@@ -368,6 +369,7 @@ class MatchRepository @Inject constructor(
      */
     suspend fun identifyBatch(
         entries: List<MediaFileEntry>,
+        awaitResume: suspend () -> Unit = {},
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): ApiResult<BatchIdentifySummary> = withContext(io) {
         if (entries.isEmpty()) {
@@ -387,6 +389,7 @@ class MatchRepository @Inject constructor(
 
         // 1. 本地预检 + 指纹 + 同哈希复用 + 批内去重
         for (entry in entries) {
+            awaitResume()
             val entity = mediaFileDao.findByUri(entry.uriString)
             if (entity == null || entity.episodeId != null || entity.matchType == MatchType.MANUAL) {
                 skipped++
@@ -473,6 +476,7 @@ class MatchRepository @Inject constructor(
         var done = 0
         val batches = BatchIdentifyPlanner.batches(uniqueItems, DandanplayApi.BATCH_LIMIT)
         batches.forEachIndexed { index, batch ->
+            awaitResume()
             val transport = safeApiCall(rateLimiter) {
                 api.matchBatch(BatchMatchRequest(batch.map { it.request }))
             }.mapResponse { it.results }

@@ -185,18 +185,32 @@ class MediaRepository @Inject constructor(
      *
      * 时长与哈希**一起返回**：两者都要打开文件，分开调用等于把容器解析两遍。
      */
-    suspend fun fingerprint(entry: MediaFileEntry): FileFingerprint = withContext(io) {
+    suspend fun fingerprint(
+        entry: MediaFileEntry,
+        knownDurationMs: Long = 0L,
+    ): FileFingerprint = withContext(io) {
         val existing = mediaFileDao.findByUri(entry.uriString)
         val cached = existing?.fileHash
         if (!cached.isNullOrBlank() &&
             existing.sizeBytes == entry.sizeBytes &&
             existing.lastModified == entry.lastModified
         ) {
-            return@withContext FileFingerprint(cached, (existing.durationMs / 1000L).toInt())
+            val cachedSec = (existing.durationMs / 1000L).toInt().coerceAtLeast(0)
+            val sec = if (cachedSec > 0) cachedSec else (knownDurationMs / 1000L).toInt().coerceAtLeast(0)
+            return@withContext FileFingerprint(cached, sec)
         }
 
         val hash = hashCalculator.md5OfFirst16MB(entry.uri)
-        val durationSeconds = probe.durationSeconds(entry.uri)
+        val knownOrExistingSec = resolveKnownDurationSeconds(
+            knownDurationMs = knownDurationMs,
+            existingDurationMs = existing?.durationMs ?: 0L,
+        )
+        // ExoPlayer 等调用方已提供有效时长（或库里已有记录）时不再用 MediaMetadataRetriever 二次打开容器
+        val durationSeconds = if (knownOrExistingSec > 0) {
+            knownOrExistingSec
+        } else {
+            probe.durationSeconds(entry.uri)
+        }
         mediaFileDao.updateFileMeta(
             uri = entry.uriString,
             displayName = entry.displayName,
@@ -219,4 +233,14 @@ class MediaRepository @Inject constructor(
         sizeBytes = entity.sizeBytes,
         lastModified = entity.lastModified,
     )
+}
+
+/** 优先复用播放器已解析时长，避免重复打开容器做 `MediaMetadataRetriever` 探测（纯 JVM 可测）。 */
+internal fun resolveKnownDurationSeconds(
+    knownDurationMs: Long,
+    existingDurationMs: Long,
+): Int {
+    val knownSec = (knownDurationMs / 1000L).toInt().coerceAtLeast(0)
+    if (knownSec > 0) return knownSec
+    return (existingDurationMs / 1000L).toInt().coerceAtLeast(0)
 }

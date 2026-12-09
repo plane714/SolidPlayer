@@ -79,6 +79,15 @@ class DanmakuRenderer {
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val fillPaints = SparseArray<Paint>(8)
 
+    /** 复用离屏 Canvas，避免每次光栅化新弹幕文本时分配 Canvas 对象。 */
+    private val rasterCanvas = Canvas()
+    private var cachedAscent = 0f
+    private var cachedDescent = 0f
+
+    private var lastFrameHasActiveScroll = false
+    private var lastFrameNextEventTimeMs = Long.MAX_VALUE
+    private var plannedIdleUntilMs = UNSET
+
     /** 画文字位图用的画笔：只负责把「用户透明度」乘到整张位图上 */
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -98,6 +107,33 @@ class DanmakuRenderer {
     val activeSize: Int get() = activeCount
 
     val allocatorRef: TrackAllocator get() = allocator
+
+    internal val isEnabled: Boolean get() = config.enabled
+
+    internal val hasTimeline: Boolean get() = !timeline.isEmpty
+
+    internal fun nextScheduleDelayMs(
+        positionMs: Long,
+        isPlaying: Boolean,
+        speed: Float,
+    ): Long {
+        if (canvasWidth <= 0 || canvasHeight <= 0) {
+            return DanmakuFrameScheduler.SCHEDULE_STOP
+        }
+        val delayMs = DanmakuFrameScheduler.computeNextSchedule(
+            enabled = config.enabled,
+            hasTimeline = !timeline.isEmpty,
+            isPlaying = isPlaying,
+            hasActiveScroll = lastFrameHasActiveScroll,
+            nowMs = positionMs - offsetMs,
+            nextEventTimeMs = lastFrameNextEventTimeMs,
+            speed = speed,
+        )
+        if (delayMs > 0L) {
+            plannedIdleUntilMs = lastFrameNextEventTimeMs
+        }
+        return delayMs
+    }
 
     private class Active {
         var item: DanmakuItem? = null
@@ -254,8 +290,10 @@ class DanmakuRenderer {
             shadowPaint.clearShadowLayer()
         }
         val metrics = measurePaint.fontMetrics
-        baselineOffset = -metrics.ascent
-        lineHeightPx = metrics.descent - metrics.ascent
+        cachedAscent = metrics.ascent
+        cachedDescent = metrics.descent
+        baselineOffset = -cachedAscent
+        lineHeightPx = cachedDescent - cachedAscent
 
         if (textSizeChanged) {
             // 字号进了这两份缓存：文字宽度缓存与按色 Paint 缓存
@@ -360,6 +398,9 @@ class DanmakuRenderer {
         allocator.reset()
         cursor = 0
         lastPositionMs = UNSET
+        lastFrameHasActiveScroll = false
+        lastFrameNextEventTimeMs = Long.MAX_VALUE
+        plannedIdleUntilMs = UNSET
     }
 
     // ── 渲染主流程 ────────────────────────────────────────────────
@@ -372,18 +413,26 @@ class DanmakuRenderer {
             clearActive()
             cursor = 0
             lastPositionMs = positionMs
+            lastFrameHasActiveScroll = false
+            lastFrameNextEventTimeMs = Long.MAX_VALUE
+            plannedIdleUntilMs = UNSET
             return
         }
 
         val now = positionMs - offsetMs
 
-        // 位置跳变（seek / 播放器重建）或长时间无帧（>1s）时重置游标与活跃集合（§8.6 / §12.2）
-        if (lastPositionMs == UNSET ||
-            now < lastPositionMs - BACKWARD_TOLERANCE_MS ||
-            now - lastPositionMs > DRIFT_RESET_MS
+        // 位置跳变（seek / 播放器重建）或非计划内的长时间无帧（>1s）时重置游标与活跃集合（§8.6 / §12.2）
+        if (DanmakuFrameScheduler.shouldResetForDrift(
+                nowMs = now,
+                lastPositionMs = lastPositionMs,
+                plannedIdleUntilMs = plannedIdleUntilMs,
+                backwardToleranceMs = BACKWARD_TOLERANCE_MS,
+                driftResetMs = DRIFT_RESET_MS,
+            )
         ) {
             resetCursorAt(now)
         }
+        plannedIdleUntilMs = UNSET
 
         val items = timeline.items
 
@@ -400,11 +449,23 @@ class DanmakuRenderer {
             if (now - a.startMs >= a.lifeMs) recycle(i) else i++
         }
 
-        // 6. 绘制：先描边后填充
+        // 6. 绘制：先描边后填充，同时记录活跃滚动态与下一个固定弹幕过期时间点供帧调度使用
+        var hasScroll = false
+        var earliestFixedExpiry = Long.MAX_VALUE
         for (k in 0 until activeCount) {
-            drawOne(canvas, pool[k], now)
+            val active = pool[k]
+            if (active.mode == DanmakuMode.SCROLL) {
+                hasScroll = true
+            } else {
+                val expiry = active.startMs + active.lifeMs
+                if (expiry < earliestFixedExpiry) earliestFixedExpiry = expiry
+            }
+            drawOne(canvas, active, now)
         }
 
+        lastFrameHasActiveScroll = hasScroll
+        val nextArrival = if (cursor < items.size) items[cursor].timeMs else Long.MAX_VALUE
+        lastFrameNextEventTimeMs = minOf(earliestFixedExpiry, nextArrival)
         lastPositionMs = now
     }
 
@@ -504,7 +565,16 @@ class DanmakuRenderer {
      * 这样半透明叠半透明导致的「笔画拼接缝」就不存在了。
      */
     private fun rasterize(text: String, color: Int, textWidth: Float): Glyph {
-        val metrics = measurePaint.fontMetrics
+        val ascent: Float
+        val descent: Float
+        if (cachedAscent == 0f && cachedDescent == 0f) {
+            val metrics = measurePaint.fontMetrics
+            ascent = metrics.ascent
+            descent = metrics.descent
+        } else {
+            ascent = cachedAscent
+            descent = cachedDescent
+        }
         // 描边沿字形轮廓居中向外扩半个线宽；柔影向外扩 blur + offset；两者取大再留 2px 给抗锯齿
         val strokeHalf = ceil(strokeWidthPx / 2f).toInt()
         val shadowExtent = if (shadowRadiusPx > 0f) {
@@ -514,28 +584,33 @@ class DanmakuRenderer {
         }
         val pad = max(strokeHalf, shadowExtent) + GLYPH_PADDING_PX
         val width = max(1, ceil(textWidth).toInt() + pad * 2)
-        val height = max(1, ceil(metrics.descent - metrics.ascent).toInt() + pad * 2)
+        val height = max(1, ceil(descent - ascent).toInt() + pad * 2)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val baseline = pad - metrics.ascent
+        val baseline = pad - ascent
         val fillPaint = paintFor(color)
-        // 柔光投影 + 均匀半透明圆角细描边（拖到 0 就是「实心」，只画填充层）
-        if (strokeWidthPx > 0f) {
-            if (shadowRadiusPx > 0f) {
-                shadowPaint.color = fillPaint.color
-                canvas.drawText(text, pad.toFloat(), baseline, shadowPaint)
+        rasterCanvas.setBitmap(bitmap)
+        try {
+            // 柔光投影 + 均匀半透明圆角细描边（拖到 0 就是「实心」，只画填充层）
+            if (strokeWidthPx > 0f) {
+                if (shadowRadiusPx > 0f) {
+                    shadowPaint.color = fillPaint.color
+                    rasterCanvas.drawText(text, pad.toFloat(), baseline, shadowPaint)
+                }
+                val layer = rasterCanvas.saveLayerAlpha(
+                    0f,
+                    0f,
+                    width.toFloat(),
+                    height.toFloat(),
+                    strokeLayerAlpha,
+                )
+                rasterCanvas.drawText(text, pad.toFloat(), baseline, strokePaint)
+                rasterCanvas.restoreToCount(layer)
             }
-            val layer = canvas.saveLayerAlpha(
-                0f,
-                0f,
-                width.toFloat(),
-                height.toFloat(),
-                strokeLayerAlpha,
-            )
-            canvas.drawText(text, pad.toFloat(), baseline, strokePaint)
-            canvas.restoreToCount(layer)
+            rasterCanvas.drawText(text, pad.toFloat(), baseline, fillPaint)
+        } finally {
+            rasterCanvas.setBitmap(null)
         }
-        canvas.drawText(text, pad.toFloat(), baseline, fillPaint)
+        bitmap.prepareToDraw()
         return Glyph(
             bitmap = bitmap,
             color = color,
@@ -544,7 +619,7 @@ class DanmakuRenderer {
             strokeLayerAlpha = strokeLayerAlpha,
             offsetX = -pad.toFloat(),
             // 位图顶边 = baseline - (pad - ascent)
-            offsetY = metrics.ascent - pad,
+            offsetY = ascent - pad,
         )
     }
 

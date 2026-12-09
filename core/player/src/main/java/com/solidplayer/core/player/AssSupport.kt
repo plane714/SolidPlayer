@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
@@ -52,6 +53,14 @@ object SubtitleMimeTypes {
 
     fun isAssFormat(sampleMimeType: String?, codecs: String?): Boolean =
         sampleMimeType == MimeTypes.TEXT_SSA || codecs == MimeTypes.TEXT_SSA
+
+    /** 是否为可能内嵌 ASS/SSA 字幕及字体附件的容器格式（MKV / WebM 系列）。 */
+    fun isAssCapableContainerPath(path: String?): Boolean {
+        val ext = path?.substringAfterLast('.', "")?.trim()?.lowercase().orEmpty()
+        return ext in ASS_CAPABLE_CONTAINER_EXTENSIONS
+    }
+
+    private val ASS_CAPABLE_CONTAINER_EXTENSIONS = setOf("mkv", "mka", "mks", "webm")
 }
 
 /**
@@ -173,6 +182,71 @@ internal object MatroskaZlibBlockDecoder {
         } finally {
             inflater.end()
         }
+    }
+}
+
+/**
+ * 可复用的 Matroska zlib 解压器：单轨/单 Extractor 生命周期内复用同一个原生 [Inflater]
+ * 与临时缓冲，避免每条字幕 Block 都反复申请和释放原生 `z_stream` 内存。
+ */
+internal class MatroskaZlibInflater : AutoCloseable {
+
+    private val inflater = Inflater()
+    private val scratchBuffer = ByteArray(SCRATCH_BUFFER_BYTES)
+    private var out = ByteArrayOutputStream(INITIAL_OUT_BYTES)
+    private var closed = false
+
+    fun inflateBlock(rawBlock: ByteArray, headerLength: Int, contentSize: Int): ByteArray? {
+        val payloadLen = contentSize - headerLength
+        if (payloadLen <= 0) return null
+        val inflated = inflateZlib(rawBlock, headerLength, payloadLen) ?: return null
+        val result = ByteArray(headerLength + inflated.size)
+        System.arraycopy(rawBlock, 0, result, 0, headerLength)
+        System.arraycopy(inflated, 0, result, headerLength, inflated.size)
+        return result
+    }
+
+    fun inflateZlib(data: ByteArray, offset: Int, length: Int): ByteArray? {
+        if (closed || length <= 0 || offset < 0 || offset + length > data.size) return null
+        inflater.reset()
+        out.reset()
+        return try {
+            inflater.setInput(data, offset, length)
+            var total = 0
+            while (!inflater.finished()) {
+                val count = inflater.inflate(scratchBuffer)
+                if (count > 0) {
+                    total += count
+                    if (total > MAX_INFLATED_BYTES) return null
+                    out.write(scratchBuffer, 0, count)
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    break
+                }
+            }
+            if (total == 0) null else out.toByteArray()
+        } catch (_: Exception) {
+            null
+        } finally {
+            inflater.reset()
+            if (out.size() > MAX_RETAINED_OUT_BYTES) {
+                out = ByteArrayOutputStream(INITIAL_OUT_BYTES)
+            } else {
+                out.reset()
+            }
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        inflater.end()
+    }
+
+    private companion object {
+        const val MAX_INFLATED_BYTES = 2 * 1024 * 1024
+        const val SCRATCH_BUFFER_BYTES = 4096
+        const val INITIAL_OUT_BYTES = 1024
+        const val MAX_RETAINED_OUT_BYTES = 64 * 1024
     }
 }
 
@@ -317,6 +391,9 @@ internal class SafeAssMatroskaExtractor(
     private var currentTrackCompAlgo: Int = COMP_ALGO_ZLIB
     private var currentTrackEncodingScope: Int = ENCODING_SCOPE_FRAMES
 
+    /** 复用原生 zlib 解压器，在 [release] 时统一释放。 */
+    private var zlibInflater: MatroskaZlibInflater? = null
+
     private val blockHeaderPeekBuf = ByteArray(BLOCK_HEADER_PEEK_BYTES)
 
     override fun startMasterElement(id: Int, contentPosition: Long, contentSize: Long) {
@@ -411,7 +488,8 @@ internal class SafeAssMatroskaExtractor(
                     val basePos = input.position
                     val rawBlock = ByteArray(contentSize)
                     input.readFully(rawBlock, 0, contentSize)
-                    val inflatedBlock = MatroskaZlibBlockDecoder.inflateBlock(
+                    val inflater = zlibInflater ?: MatroskaZlibInflater().also { zlibInflater = it }
+                    val inflatedBlock = inflater.inflateBlock(
                         rawBlock = rawBlock,
                         headerLength = header.headerLength,
                         contentSize = contentSize,
@@ -426,6 +504,11 @@ internal class SafeAssMatroskaExtractor(
             }
         }
         super.binaryElement(id, contentSize, input)
+    }
+
+    internal fun closeZlibInflater() {
+        zlibInflater?.close()
+        zlibInflater = null
     }
 
     private fun resetCurrentTrackState() {
@@ -462,6 +545,19 @@ internal class SafeAssMatroskaExtractor(
 }
 
 @OptIn(UnstableApi::class)
+private class ReleasingAssMatroskaExtractor(
+    private val delegate: SafeAssMatroskaExtractor,
+) : Extractor by delegate {
+
+    override fun release() {
+        delegate.closeZlibInflater()
+        delegate.release()
+    }
+
+    override fun getUnderlyingImplementation(): Extractor = delegate.underlyingImplementation
+}
+
+@OptIn(UnstableApi::class)
 internal fun ExtractorsFactory.withSafeAssMkvSupport(
     subtitleParserFactory: SubtitleParser.Factory,
     assHandler: AssHandler,
@@ -469,7 +565,9 @@ internal fun ExtractorsFactory.withSafeAssMkvSupport(
     val extractors = createExtractors()
     extractors.forEachIndexed { index, extractor ->
         if (extractor is MatroskaExtractor) {
-            extractors[index] = SafeAssMatroskaExtractor(subtitleParserFactory, assHandler)
+            extractors[index] = ReleasingAssMatroskaExtractor(
+                SafeAssMatroskaExtractor(subtitleParserFactory, assHandler),
+            )
         }
     }
     extractors

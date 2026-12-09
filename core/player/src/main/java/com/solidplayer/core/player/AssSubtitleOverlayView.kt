@@ -75,6 +75,32 @@ internal data class AssRenderRequest(
 )
 
 /**
+ * 记录上一次传入 `AssRender.setFrameSize(w, h)` 的渲染对象与尺寸，
+ * 避免播放期间每帧重复跨 JNI 调用 `setFrameSize`（纯 JVM 可测）。
+ */
+internal class AssFrameSizeTracker {
+
+    private var lastRenderRef: Any? = null
+    private var lastWidth: Int = 0
+    private var lastHeight: Int = 0
+
+    fun needsUpdate(render: Any, width: Int, height: Int): Boolean =
+        render !== lastRenderRef || width != lastWidth || height != lastHeight
+
+    fun markUpdated(render: Any, width: Int, height: Int) {
+        lastRenderRef = render
+        lastWidth = width
+        lastHeight = height
+    }
+
+    fun reset() {
+        lastRenderRef = null
+        lastWidth = 0
+        lastHeight = 0
+    }
+}
+
+/**
  * 「只保留最新请求」的线程安全合并邮箱（纯 JVM 可测）。
  *
  * 旋转屏幕或暂停态连续拖动进度条时，布局/时间回调可能在后台渲染尚未完成前连续到达；
@@ -152,9 +178,11 @@ internal class AssSubtitleOverlayView(
     private class RenderSession(
         val executor: ExecutorService,
         val mailbox: AssLatestRenderMailbox,
+        val frameSizeTracker: AssFrameSizeTracker = AssFrameSizeTracker(),
     ) {
         fun shutdown() {
             mailbox.close()
+            frameSizeTracker.reset()
             executor.shutdown()
         }
     }
@@ -165,6 +193,9 @@ internal class AssSubtitleOverlayView(
 
     /** `onDraw` 内复用的目标矩形，避免渲染循环分配对象。 */
     private val dstRect = RectF()
+
+    @Volatile
+    private var overlayVisible: Boolean = (visibility == VISIBLE)
 
     @Volatile
     private var targetRenderSize: Size = Size.ZERO
@@ -192,8 +223,21 @@ internal class AssSubtitleOverlayView(
         isFocusable = false
     }
 
+    override fun setVisibility(visibility: Int) {
+        val wasVisible = this.visibility == VISIBLE
+        super.setVisibility(visibility)
+        val nowVisible = visibility == VISIBLE
+        overlayVisible = nowVisible
+        if (!nowVisible) {
+            renderSession?.mailbox?.clearPending()
+        } else if (!wasVisible && isAttachedToWindow) {
+            requestRefresh()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        overlayVisible = (visibility == VISIBLE)
         val session = RenderSession(
             executor = Executors.newSingleThreadExecutor { runnable ->
                 Thread(runnable, "AssOverlayWorker").apply { isDaemon = true }
@@ -248,6 +292,7 @@ internal class AssSubtitleOverlayView(
     }
 
     private fun requestRefresh() {
+        if (!overlayVisible) return
         if ((activeRender ?: assHandler.render) == null || assHandler.track == null) return
         val size = targetRenderSize
         if (size.width <= 0 || size.height <= 0) return
@@ -255,6 +300,9 @@ internal class AssSubtitleOverlayView(
     }
 
     private fun onVideoTime(timeUs: Long) {
+        // 叠加层不可见或当前无活跃 ASS 轨道时立即短路，零分配零唤醒工作线程
+        if (!overlayVisible) return
+        if ((activeRender ?: assHandler.render) == null || assHandler.track == null) return
         val size = targetRenderSize
         if (size.width <= 0 || size.height <= 0) return
         enqueueRender(AssRenderRequest(timeUs, size.width, size.height))
@@ -274,17 +322,21 @@ internal class AssSubtitleOverlayView(
         while (true) {
             val request = session.mailbox.pollNextOrFinish() ?: return
             val render = activeRender ?: assHandler.render ?: continue
-            // 字幕暂时关闭时不触发渲染，避免抹掉恢复前或同时间戳下已有的有效状态。
-            if (assHandler.track == null) continue
+            // 字幕暂时关闭或叠加层隐藏时不触发渲染，避免抹掉恢复前或同时间戳下已有的有效状态。
+            if (!overlayVisible || assHandler.track == null) continue
 
             val frame = try {
-                render.setFrameSize(request.renderWidth, request.renderHeight)
+                if (session.frameSizeTracker.needsUpdate(render, request.renderWidth, request.renderHeight)) {
+                    render.setFrameSize(request.renderWidth, request.renderHeight)
+                    session.frameSizeTracker.markUpdated(render, request.renderWidth, request.renderHeight)
+                }
                 render.renderFrame(
                     request.timeUs / 1000L,
                     AssTexType.BITMAP_ALPHA,
                     assHandler.videoColorSpace,
                 )
             } catch (_: Exception) {
+                session.frameSizeTracker.reset()
                 null
             }
 

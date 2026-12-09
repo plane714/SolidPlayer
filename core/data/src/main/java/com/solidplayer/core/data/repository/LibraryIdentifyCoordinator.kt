@@ -28,11 +28,13 @@ import javax.inject.Singleton
 class LibraryIdentifyCoordinator @Inject constructor(
     private val mediaRepository: MediaRepository,
     private val matchRepository: MatchRepository,
+    private val playbackYieldGate: PlaybackYieldGate,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
 
     data class Progress(
         val running: Boolean = false,
+        val pausedForPlayback: Boolean = false,
         val done: Int = 0,
         val total: Int = 0,
         val matched: Int = 0,
@@ -76,7 +78,7 @@ class LibraryIdentifyCoordinator @Inject constructor(
     fun cancel() {
         job?.cancel()
         job = null
-        _progress.update { it.copy(running = false, message = "已取消识别") }
+        _progress.update { it.copy(running = false, pausedForPlayback = false, message = "已取消识别") }
     }
 
     /**
@@ -115,10 +117,26 @@ class LibraryIdentifyCoordinator @Inject constructor(
 
         _progress.value = Progress(running = true, total = entries.size, message = "正在计算文件指纹…")
 
-        when (val result = matchRepository.identifyBatch(entries) { done, total ->
-            _progress.update { it.copy(running = true, done = done, total = total) }
-        }) {
-            is ApiResult.Failure -> _progress.update { it.copy(running = false, message = describe(result)) }
+        val result = matchRepository.identifyBatch(
+            entries = entries,
+            awaitResume = {
+                if (playbackYieldGate.isYielding.value) {
+                    _progress.update { it.copy(pausedForPlayback = true) }
+                    try {
+                        playbackYieldGate.awaitIfYielding()
+                    } finally {
+                        _progress.update { it.copy(pausedForPlayback = false) }
+                    }
+                }
+            },
+            onProgress = { done, total ->
+                _progress.update { it.copy(running = true, done = done, total = total) }
+            },
+        )
+        when (result) {
+            is ApiResult.Failure -> _progress.update {
+                it.copy(running = false, pausedForPlayback = false, message = describe(result))
+            }
 
             is ApiResult.Success -> {
                 val summary = result.data
@@ -137,6 +155,7 @@ class LibraryIdentifyCoordinator @Inject constructor(
                 _progress.update {
                     it.copy(
                         running = false,
+                        pausedForPlayback = false,
                         done = summary.attempted,
                         total = entries.size,
                         matched = summary.matched,
