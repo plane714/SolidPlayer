@@ -172,6 +172,9 @@ internal object ScreenshotImageMath {
     }
 }
 
+/** 未点击缩略图时的自动隐藏延时（ms）。 */
+internal const val SCREENSHOT_THUMBNAIL_AUTO_HIDE_MS = 3_000L
+
 /** 播放页右侧截图控件的显示门控（纯 JVM 可测：只在横屏且控制层可见、未被面板/预览遮挡时展示）。 */
 internal fun shouldShowScreenshotControl(
     isLandscape: Boolean,
@@ -179,6 +182,18 @@ internal fun shouldShowScreenshotControl(
     showSettings: Boolean,
     previewOpen: Boolean,
 ): Boolean = isLandscape && controlsVisible && !showSettings && !previewOpen
+
+/** 截图缩略图自动隐藏计时门控（纯 JVM 可测：仅在存在缩略图且未进入大图预览时计时）。 */
+internal fun shouldAutoHideScreenshotThumbnail(
+    hasThumbnail: Boolean,
+    previewOpen: Boolean,
+): Boolean = hasThumbnail && !previewOpen
+
+/** 从大图预览返回时，判断是否应清除当前缩略图（纯 JVM 可测）。 */
+internal fun shouldClearScreenshotThumbnailOnPreviewDismiss(
+    latestKey: Any?,
+    dismissedKey: Any?,
+): Boolean = latestKey != null && latestKey == dismissedKey
 
 /**
  * 持有播放界面截图所需的视图句柄与视频画框坐标。

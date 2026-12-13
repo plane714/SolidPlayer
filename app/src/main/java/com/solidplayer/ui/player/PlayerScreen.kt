@@ -875,9 +875,13 @@ fun PlayerScreen(
     val screenshotLoadFailedMessage = stringResource(R.string.player_screenshot_load_failed)
 
     val closeScreenshotPreview = {
+        val dismissed = previewScreenshot
         previewScreenshot = null
         deletingScreenshot = false
         controlsInteractionNonce++
+        if (shouldClearScreenshotThumbnailOnPreviewDismiss(latestScreenshot?.contentUri, dismissed?.contentUri)) {
+            latestScreenshot = null
+        }
         if (pausedForScreenshotPreview) {
             pausedForScreenshotPreview = false
             solidPlayer.play()
@@ -1079,6 +1083,29 @@ fun PlayerScreen(
         if (keepVisible) return@LaunchedEffect
         delay(CONTROLS_AUTO_HIDE_MS)
         controlsVisible = false
+    }
+
+    // 截图缩略图自动隐藏：未点击进入大图预览且保持 3 秒未替换时自动收起。
+    LaunchedEffect(
+        latestScreenshot?.contentUri,
+        latestScreenshot?.createdAtMs,
+        previewScreenshot != null,
+    ) {
+        val current = latestScreenshot
+        if (!shouldAutoHideScreenshotThumbnail(
+                hasThumbnail = current != null,
+                previewOpen = previewScreenshot != null,
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        delay(SCREENSHOT_THUMBNAIL_AUTO_HIDE_MS)
+        if (latestScreenshot?.contentUri == current?.contentUri &&
+            latestScreenshot?.createdAtMs == current?.createdAtMs &&
+            previewScreenshot == null
+        ) {
+            latestScreenshot = null
+        }
     }
 
     // 整页包在浮层方案里（见 Overlay）：控制栏、菜单、设置面板、Snackbar 都压在画面上，

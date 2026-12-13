@@ -41,10 +41,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +75,14 @@ internal fun PlayerScreenshotControl(
     modifier: Modifier = Modifier,
 ) {
     val motion = ExpressiveTheme.motion
+    var cachedScreenshot by remember { mutableStateOf<PlayerScreenshotRecord?>(null) }
+    val currentLatestScreenshot by rememberUpdatedState(latestScreenshot)
+    SideEffect {
+        if (latestScreenshot != null) {
+            cachedScreenshot = latestScreenshot
+        }
+    }
+    val displayedScreenshot = latestScreenshot ?: cachedScreenshot
 
     Row(
         modifier = modifier,
@@ -85,9 +96,17 @@ internal fun PlayerScreenshotControl(
             exit = fadeOut(animationSpec = motion.fastEffectsSpec()) +
                 scaleOut(targetScale = 0.85f, animationSpec = motion.fastEffectsSpec()),
         ) {
-            latestScreenshot?.let { shot ->
+            displayedScreenshot?.let { shot ->
+                DisposableEffect(Unit) {
+                    onDispose {
+                        if (currentLatestScreenshot == null) {
+                            cachedScreenshot = null
+                        }
+                    }
+                }
                 ScreenshotThumbnailButton(
                     thumbnail = shot.thumbnail,
+                    enabled = latestScreenshot != null,
                     onClick = onOpenPreview,
                 )
             }
@@ -127,10 +146,12 @@ internal fun PlayerScreenshotControl(
 @Composable
 private fun ScreenshotThumbnailButton(
     thumbnail: Bitmap,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = MaterialTheme.shapes.medium,
         color = Color(0xCC000000),
         border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),

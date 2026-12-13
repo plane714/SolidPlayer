@@ -53,6 +53,63 @@ class PlayerScreenshotTest {
     }
 
     @Test
+    fun `shouldAutoHideScreenshotThumbnail 仅在存在缩略图且未打开大图预览时开启 3 秒自动隐藏`() {
+        assertEquals(3_000L, SCREENSHOT_THUMBNAIL_AUTO_HIDE_MS)
+        assertTrue(
+            shouldAutoHideScreenshotThumbnail(
+                hasThumbnail = true,
+                previewOpen = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoHideScreenshotThumbnail(
+                hasThumbnail = false,
+                previewOpen = false,
+            ),
+        )
+        assertFalse(
+            shouldAutoHideScreenshotThumbnail(
+                hasThumbnail = true,
+                previewOpen = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoHideScreenshotThumbnail(
+                hasThumbnail = false,
+                previewOpen = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldClearScreenshotThumbnailOnPreviewDismiss 仅在返回对应截图预览时清除缩略图`() {
+        assertTrue(
+            shouldClearScreenshotThumbnailOnPreviewDismiss(
+                latestKey = "content://media/external_primary/images/media/1",
+                dismissedKey = "content://media/external_primary/images/media/1",
+            ),
+        )
+        assertFalse(
+            shouldClearScreenshotThumbnailOnPreviewDismiss(
+                latestKey = "content://media/external_primary/images/media/2",
+                dismissedKey = "content://media/external_primary/images/media/1",
+            ),
+        )
+        assertFalse(
+            shouldClearScreenshotThumbnailOnPreviewDismiss(
+                latestKey = null,
+                dismissedKey = "content://media/external_primary/images/media/1",
+            ),
+        )
+        assertFalse(
+            shouldClearScreenshotThumbnailOnPreviewDismiss(
+                latestKey = "content://media/external_primary/images/media/1",
+                dismissedKey = null,
+            ),
+        )
+    }
+
+    @Test
     fun `ScreenshotFileNaming 正确清理视频标题与非法文件名字符`() {
         assertEquals(
             "进击的巨人_07",
