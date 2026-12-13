@@ -49,3 +49,27 @@ data class VideoFolderSummary(
     /** 目录里最近一次改动时间，用于排序/展示 */
     val latestModified: Long = 0L,
 )
+
+/**
+ * 媒体库首页右下角「继续播放」FAB 所需的最近播放视频摘要。
+ *
+ * `positionMs` / `historyDurationMs` 来自 `play_history`（尚未保存进度时为 `0`）。
+ */
+data class LastPlayedVideo(
+    @Embedded val file: MediaFileEntity,
+    val animeTitle: String? = null,
+    val episodeTitle: String? = null,
+    val positionMs: Long = 0L,
+    val historyDurationMs: Long = 0L,
+) {
+    /** 拼接可读的展示标题：优先已匹配「作品 · 剧集」，未匹配时退回文件名。 */
+    fun resumeDisplayTitle(): String {
+        val anime = animeTitle?.takeIf { it.isNotBlank() }
+        val episode = episodeTitle?.takeIf { it.isNotBlank() }
+        return when {
+            anime != null && episode != null -> "$anime · $episode"
+            anime != null -> anime
+            else -> file.displayName
+        }
+    }
+}

@@ -7,6 +7,18 @@
 
 ---
 
+## 0.5.29（versionCode 40）· 2026-12-13
+
+### 新增与修复
+
+- **首页右下角「继续播放」悬浮按钮（FAB）**：
+  - `:core:data` 新增 `LastPlayedVideo` 投影、`MediaFileDao.observeLastPlayed()` 与 `VideoLibraryRepository.observeLastPlayed()`（基于 `lastViewedAt` 并兼容存量 `play_history.positionMs > 0`，刻意排除仅后台批量识别写入 `shift` 而未播放过的条目，并在文件删除时自动回退上一条已播记录）。
+  - `FolderListScreen` 右下角新增 M3 `ExtendedFloatingActionButton`（列表顶部展开显示「继续播放」，下滚收起为图标按钮，搜索态与空库自动隐藏，列表底部增加 `88.dp` 避让留白，无障碍描述带当前视频名），支持一键直达播放页断点续播。
+  - 修复不暂停直接返回退出播放页时的进度保存竞态：`PlayerViewModel.savePosition()` 改为通过 `@ApplicationScope` 落库，避免 `AppNav` 完成退场动画销毁 `NavBackStackEntry` 取消 `viewModelScope` 后导致 `onDispose` 丢进度；并为 `AppNav` 的 `onOpenPlayer` 增加当前路由防重保护。
+  - 新增单元测试 `LastPlayedVideoTest`（3 例）与 `FolderListUiStateTest`（4 例）。
+
+---
+
 ## 0.5.28（versionCode 39）· 2026-12-10
 
 ### 优化

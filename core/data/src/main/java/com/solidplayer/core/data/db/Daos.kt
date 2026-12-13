@@ -400,6 +400,40 @@ interface MediaFileDao {
     fun observeAllVideoItems(): Flow<List<FolderVideoItem>>
 
     /**
+     * 最近一次打开/播放过的本地视频，供首页右下角「继续播放」FAB 使用。
+     *
+     * - 限定 `mf.folderPath IS NOT NULL`，与 [observeFolderSummaries] / [observeAllVideoItems]
+     *   一致，排除 v1 SAF 旧行；
+     * - 必须满足 `mf.lastViewedAt > 0` 或 `play_history.positionMs > 0`：刻意不用
+     *   `play_history.updatedAt` 单独判定，防止批量识别写入服务端 `shift` 时把未看过的
+     *   视频顶替为「上次播放」；
+     * - 优先按 `mf.lastViewedAt` 倒序（点开/连播切集均会更新），兼容升级前仅有
+     *   `play_history.positionMs > 0` 的存量记录。
+     */
+    @Query(
+        """
+        SELECT mf.*,
+               a.title                    AS animeTitle,
+               e.episodeTitle             AS episodeTitle,
+               COALESCE(ph.positionMs, 0) AS positionMs,
+               COALESCE(ph.durationMs, 0) AS historyDurationMs
+        FROM media_file mf
+        LEFT JOIN anime        a  ON a.animeId     = mf.animeId
+        LEFT JOIN episode      e  ON e.episodeId   = mf.episodeId
+        LEFT JOIN play_history ph ON ph.mediaFileId = mf.id
+        WHERE mf.folderPath IS NOT NULL
+          AND (mf.lastViewedAt > 0 OR COALESCE(ph.positionMs, 0) > 0)
+        ORDER BY CASE
+            WHEN mf.lastViewedAt > 0 THEN mf.lastViewedAt
+            ELSE COALESCE(ph.updatedAt, 0)
+        END DESC,
+        mf.id DESC
+        LIMIT 1
+        """,
+    )
+    fun observeLastPlayed(): Flow<LastPlayedVideo?>
+
+    /**
      * 刷新一次「自动发现」扫到的元信息。
      *
      * 两个 `CASE WHEN` 是刻意的防御：

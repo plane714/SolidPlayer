@@ -300,6 +300,7 @@ Signature = Base64( SHA256( AppId + Timestamp + Path + AppSecret ) )
 3. **全库本地搜索（0.5.20）**：首页进入搜索态时才订阅全库视频 Flow（退出即释放），在 `Dispatchers.Default` 上按多关键词 AND 规则（文件名 / 目录名 / 作品名 / 剧集名）过滤并按相关度排序，点击直达播放页。
 4. **置顶区块与自研拖拽排序**：置顶（图钉）项永远构成顶部不可越过区块，置顶项本身不可拖拽；普通文件夹支持长按拖拽排序与边缘自动滚动。手势由自研 `awaitPressIntent`（一次判定 Tap / Hold / Cancelled）与 `dragUntilUp` 驱动，遵循「所见即所存」不变量。
 5. **删除原文件（安全顺序）**：`VideoLibraryRepository.deleteOriginalFile()` 仅在二次确认后执行——先 `ContentResolver.delete` 清 MediaStore 索引，再以绝对路径 `File.delete` 兜底，**确认磁盘文件已消失后才删除 DB 行**。
+6. **继续播放悬浮入口（0.5.29）**：首页通过 `MediaFileDao.observeLastPlayed()` 实时追踪最近打开/连播的视频（排除未播放仅识别写入 `shift` 的条目），在右下角展示可随滚动收放的 `ExtendedFloatingActionButton`，一键断点续播；同时 `PlayerViewModel.savePosition()` 使用 `@ApplicationScope` 落库，保证退场时进度不丢失。
 
 ---
 

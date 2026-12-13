@@ -2,8 +2,11 @@ package com.solidplayer.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +19,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -49,6 +54,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +72,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -228,6 +235,15 @@ fun FolderListScreen(
     // pinnedScrollBehavior 仅在内容滚到顶栏下方时柔和切换表面色调，不消费滚动距离、不影响下拉刷新。
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
+    var renderedResumeTarget by remember { mutableStateOf(state.resumeTarget) }
+    if (state.resumeTarget != null) {
+        renderedResumeTarget = state.resumeTarget
+    }
+    val showResumeFab = state.resumeTarget != null
+    val fabExpanded by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 }
+    }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -277,6 +293,38 @@ fun FolderListScreen(
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = showResumeFab,
+                enter = fadeIn(animationSpec = motion.defaultEffectsSpec()) +
+                    scaleIn(initialScale = 0.8f, animationSpec = motion.fastSpatialSpec()),
+                exit = fadeOut(animationSpec = motion.fastEffectsSpec()) +
+                    scaleOut(targetScale = 0.8f, animationSpec = motion.fastSpatialSpec()),
+            ) {
+                val target = renderedResumeTarget ?: return@AnimatedVisibility
+                val resumeCd = stringResource(
+                    R.string.library_cd_resume_video,
+                    target.resumeDisplayTitle(),
+                )
+                ExtendedFloatingActionButton(
+                    onClick = { state.resumeTarget?.let { openPlayer(it.file.id) } },
+                    expanded = fabExpanded,
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = if (fabExpanded) null else resumeCd,
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.library_fab_resume),
+                            style = ExpressiveTheme.typography.labelLargeEmphasized,
+                            maxLines = 1,
+                        )
+                    },
+                )
+            }
+        },
     ) { padding ->
         if (state.searchActive) {
             LibrarySearchContent(
@@ -328,7 +376,13 @@ fun FolderListScreen(
 
                     // 空态也放进 LazyColumn：下拉刷新靠嵌套滚动驱动，
                     // 整块不可滚动时「一个文件夹都没扫到」这种最该刷新的状态反而拉不动
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            bottom = if (showResumeFab) RESUME_FAB_CLEARANCE else 0.dp,
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         if (displayed.isEmpty()) {
                             item(contentType = CONTENT_EMPTY) {
                                 EmptyHint(
@@ -379,6 +433,9 @@ fun FolderListScreen(
 }
 
 private const val CONTENT_FOLDER = "video-folder"
+
+/** 首页底部 FAB 遮挡避让留白（56dp 按钮高度 + 16dp 外边距 + 16dp 呼吸间距）。 */
+private val RESUME_FAB_CLEARANCE = 88.dp
 
 /** 空态那一项：与文件夹行分槽位，避免复用池把整块空态当成列表行复用 */
 private const val CONTENT_EMPTY = "folder-empty"

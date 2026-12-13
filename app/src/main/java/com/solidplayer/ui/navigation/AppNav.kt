@@ -621,7 +621,11 @@ private fun RenderNavDestination(
             StorageAccessGate {
                 FolderListScreen(
                     onOpenFolder = { path -> navController.navigate(Routes.folder(path)) },
-                    onOpenPlayer = { mediaFileId -> navController.navigate(Routes.player(mediaFileId)) },
+                    onOpenPlayer = { mediaFileId ->
+                        if (navController.currentDestination?.route != Routes.PLAYER) {
+                            navController.navigate(Routes.player(mediaFileId))
+                        }
+                    },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 )
             }
@@ -630,7 +634,11 @@ private fun RenderNavDestination(
         Routes.FOLDER -> {
             FolderDetailScreen(
                 onBack = { navController.popBackStack() },
-                onOpenPlayer = { mediaFileId -> navController.navigate(Routes.player(mediaFileId)) },
+                onOpenPlayer = { mediaFileId ->
+                    if (navController.currentDestination?.route != Routes.PLAYER) {
+                        navController.navigate(Routes.player(mediaFileId))
+                    }
+                },
             )
         }
 

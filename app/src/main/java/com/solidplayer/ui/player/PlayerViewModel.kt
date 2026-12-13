@@ -9,6 +9,7 @@ import com.solidplayer.core.danmaku.model.DanmakuConfig
 import com.solidplayer.core.danmaku.model.DanmakuTimeline
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
 import com.solidplayer.core.data.db.MediaFileEntity
+import com.solidplayer.core.data.di.ApplicationScope
 import com.solidplayer.core.data.network.ApiResult
 import com.solidplayer.core.data.network.dto.MatchResultV2
 import com.solidplayer.core.data.preference.AutoIdentifyMode
@@ -32,6 +33,7 @@ import com.solidplayer.core.player.SubtitleMimeTypes
 import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -136,6 +138,7 @@ class PlayerViewModel @Inject constructor(
     private val subtitleStore: SubtitlePreferenceStore,
     private val playbackStore: PlaybackPreferenceStore,
     private val playbackYieldGate: PlaybackYieldGate,
+    @ApplicationScope private val appScope: CoroutineScope,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -853,7 +856,10 @@ class PlayerViewModel @Inject constructor(
         } else {
             positionMs
         }
-        viewModelScope.launch {
+        // 使用应用级作用域落库：AppNav 退场动画完成会先销毁 NavBackStackEntry（取消 viewModelScope），
+        // 随后一帧才触发 PlayerScreen 的 DisposableEffect.onDispose；若继续用 viewModelScope，
+        // 未先暂停直接返回会丢失进度。
+        appScope.launch {
             danmakuRepository.savePlayPosition(target, position, durationMs)
         }
     }

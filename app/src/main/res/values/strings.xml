@@ -319,6 +319,10 @@
         <item quantity="other">%1$d 个新视频</item>
     </plurals>
 
+    <!-- 媒体库首页 / 继续播放悬浮按钮 -->
+    <string name="library_fab_resume">继续播放</string>
+    <string name="library_cd_resume_video">继续播放：%1$s</string>
+
     <!-- 媒体库首页 / 提示卡 -->
     <string name="library_banner_credential_title">尚未配置弹弹play 凭据</string>
     <string name="library_banner_credential_subtitle">本地扫描与播放不受影响</string>

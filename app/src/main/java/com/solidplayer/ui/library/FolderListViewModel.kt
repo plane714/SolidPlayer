@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.solidplayer.R
 import com.solidplayer.core.data.credential.DandanplayCredentialRepository
 import com.solidplayer.core.data.db.FolderVideoItem
+import com.solidplayer.core.data.db.LastPlayedVideo
 import com.solidplayer.core.data.db.VideoFolderSummary
 import com.solidplayer.core.data.network.DandanplayRateLimiter
 import com.solidplayer.core.data.repository.LibraryIdentifyCoordinator
@@ -40,6 +41,7 @@ data class FolderEntry(
 
 data class FolderListUiState(
     val folders: List<FolderEntry> = emptyList(),
+    val lastPlayed: LastPlayedVideo? = null,
     val scanning: Boolean = false,
     /** 只读到系统媒体库索引（分区存储下读不到真实目录）时为 true，首页要给一句提示 */
     val degraded: Boolean = false,
@@ -55,6 +57,10 @@ data class FolderListUiState(
     val totalVideos: Int get() = folders.sumOf { it.folder.videoCount }
 
     val totalNew: Int get() = folders.sumOf { it.folder.newCount }
+
+    /** 首页右下角「继续播放」FAB 的有效目标；搜索模式或空库时不展示。 */
+    val resumeTarget: LastPlayedVideo?
+        get() = lastPlayed?.takeIf { !searchActive && folders.isNotEmpty() }
 }
 
 /**
@@ -91,6 +97,11 @@ class FolderListViewModel @Inject constructor(
             ) { folders, pinned, order ->
                 mergeFolders(folders, PinnedFolderCodec.effectiveOrder(order, pinned), pinned)
             }.collect { entries -> _state.update { it.copy(folders = entries) } }
+        }
+        viewModelScope.launch {
+            repository.observeLastPlayed().collect { lastPlayed ->
+                _state.update { it.copy(lastPlayed = lastPlayed) }
+            }
         }
         // 文件搜索：仅在进入搜索模式时订阅全库视频 Flow，关闭搜索后立即释放订阅。
         viewModelScope.launch {
