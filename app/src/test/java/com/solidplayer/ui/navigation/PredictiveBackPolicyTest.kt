@@ -1,138 +1,128 @@
 package com.solidplayer.ui.navigation
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PredictiveBackPolicyTest {
 
     @Test
-    fun dragAtMaxProgressStaysSolidFloatingCardAndKeepsUnderlayFullScreen() {
-        val left = computePredictiveDragVisual(
-            progress = 1f,
-            fromLeft = true,
-            verticalShiftPx = 12f,
-            involvesPlayer = false,
-        )
-        assertEquals(1f, left.top.alpha, 0f)
-        assertEquals(0.89f, left.top.scale, 1e-5f)
-        assertEquals(0.80f, left.top.pivotX, 1e-5f)
-        assertEquals(32f, left.top.cornerRadiusDp, 1e-5f)
-        assertEquals(18f, left.top.shadowElevationDp, 1e-5f)
-        assertEquals(0.35f, left.top.borderAlpha, 1e-5f)
-        assertEquals(12f, left.top.translationYPx, 1e-5f)
-        assertEquals(1f, left.bottom.scale, 0f)
-        assertEquals(0.20f, left.underlayScrimAlpha, 1e-5f)
-
-        val right = computePredictiveDragVisual(
-            progress = 1f,
-            fromLeft = false,
-            verticalShiftPx = -8f,
-            involvesPlayer = false,
-        )
-        assertEquals(1f, right.top.alpha, 0f)
-        assertEquals(0.20f, right.top.pivotX, 1e-5f)
-        assertEquals(-8f, right.top.translationYPx, 1e-5f)
+    fun idleVisualStateHasNoTransformsScrimOrCornerClip() {
+        val idle = TransitionVisualState()
+        assertEquals(0f, idle.top.translationXFraction, 0f)
+        assertEquals(0f, idle.bottom.translationXFraction, 0f)
+        assertEquals(0f, idle.underlayScrimAlpha, 0f)
+        assertFalse(idle.clipTopCorners)
     }
 
     @Test
-    fun dragAtZeroProgressResetsAllCardDecorations() {
-        val zero = computePredictiveDragVisual(
-            progress = 0f,
-            fromLeft = true,
-            verticalShiftPx = 0f,
-            involvesPlayer = false,
-        )
-        assertEquals(1f, zero.top.scale, 0f)
-        assertEquals(0f, zero.top.cornerRadiusDp, 0f)
-        assertEquals(0f, zero.top.shadowElevationDp, 0f)
-        assertEquals(0f, zero.top.borderAlpha, 0f)
-        assertEquals(1f, zero.top.alpha, 0f)
-        assertEquals(0f, zero.underlayScrimAlpha, 0f)
+    fun dragFollowsFingerLinearlyWithQuarterParallaxAndHalfScrim() {
+        val leftStart = computePredictiveDragVisual(progress = 0f, fromLeft = true)
+        assertEquals(0f, leftStart.top.translationXFraction, 0f)
+        assertEquals(-0.25f, leftStart.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.5f, leftStart.underlayScrimAlpha, 1e-5f)
+        assertTrue(leftStart.clipTopCorners)
+
+        val leftMid = computePredictiveDragVisual(progress = 0.4f, fromLeft = true)
+        assertEquals(0.4f, leftMid.top.translationXFraction, 1e-5f)
+        assertEquals(-0.15f, leftMid.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.3f, leftMid.underlayScrimAlpha, 1e-5f)
+
+        val leftEnd = computePredictiveDragVisual(progress = 1f, fromLeft = true)
+        assertEquals(1f, leftEnd.top.translationXFraction, 0f)
+        assertEquals(0f, leftEnd.bottom.translationXFraction, 1e-5f)
+        assertEquals(0f, leftEnd.underlayScrimAlpha, 0f)
+
+        val rightMid = computePredictiveDragVisual(progress = 0.4f, fromLeft = false)
+        assertEquals(-0.4f, rightMid.top.translationXFraction, 1e-5f)
+        assertEquals(0.15f, rightMid.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.3f, rightMid.underlayScrimAlpha, 1e-5f)
     }
 
     @Test
     fun commitContinuesSeamlesslyFromAnyDragProgressWithoutFrameJump() {
         val startProgresses = listOf(0.2f, 0.5f, 0.85f, 1.0f)
         startProgresses.forEach { start ->
-            val hold = computePredictiveDragVisual(
-                progress = start,
-                fromLeft = true,
-                verticalShiftPx = 9f,
-                involvesPlayer = false,
-            )
-            val commitStart = computePredictiveCommitVisual(
-                startProgress = start,
-                fromLeft = true,
-                startVerticalShiftPx = 9f,
-                t = 0f,
-                involvesPlayer = false,
-            )
-            assertEquals(hold, commitStart)
+            listOf(true, false).forEach { fromLeft ->
+                val hold = computePredictiveDragVisual(progress = start, fromLeft = fromLeft)
+                val commitStart = computePredictiveCommitVisual(
+                    startProgress = start,
+                    fromLeft = fromLeft,
+                    t = 0f,
+                )
+                assertEquals(hold, commitStart)
 
-            val commitEnd = computePredictiveCommitVisual(
-                startProgress = start,
-                fromLeft = true,
-                startVerticalShiftPx = 9f,
-                t = 1f,
-                involvesPlayer = false,
-            )
-            assertEquals(0f, commitEnd.top.alpha, 0f)
-            assertEquals(0f, commitEnd.underlayScrimAlpha, 0f)
-            assertEquals(32f, commitEnd.top.cornerRadiusDp, 1e-5f)
-            assertEquals(0.82f, commitEnd.top.scale, 1e-5f)
+                val commitEnd = computePredictiveCommitVisual(
+                    startProgress = start,
+                    fromLeft = fromLeft,
+                    t = 1f,
+                )
+                val expectedSign = if (fromLeft) 1f else -1f
+                assertEquals(expectedSign, commitEnd.top.translationXFraction, 0f)
+                assertEquals(0f, commitEnd.bottom.translationXFraction, 1e-5f)
+                assertEquals(0f, commitEnd.underlayScrimAlpha, 0f)
+                assertTrue(commitEnd.clipTopCorners)
+            }
         }
     }
 
     @Test
-    fun tapPopAndForwardTransitionsHaveExpectedEndpoints() {
-        val popStart = computeTapPopVisual(t = 0f, directionSign = 1, involvesPlayer = false)
-        assertEquals(1f, popStart.top.scale, 0f)
-        assertEquals(1f, popStart.top.alpha, 0f)
-        assertEquals(0f, popStart.top.cornerRadiusDp, 0f)
+    fun forwardAndTapPopHaveExpectedEndpointsAndRtlMirroring() {
+        val fwdStart = computeForwardVisual(t = 0f, directionSign = 1)
+        assertEquals(1f, fwdStart.top.translationXFraction, 0f)
+        assertEquals(0f, fwdStart.bottom.translationXFraction, 1e-5f)
+        assertEquals(0f, fwdStart.underlayScrimAlpha, 0f)
+        assertTrue(fwdStart.clipTopCorners)
 
-        val popEnd = computeTapPopVisual(t = 1f, directionSign = 1, involvesPlayer = false)
-        assertEquals(0.86f, popEnd.top.scale, 1e-5f)
-        assertEquals(0f, popEnd.top.alpha, 0f)
-        assertEquals(32f, popEnd.top.cornerRadiusDp, 1e-5f)
+        val fwdEnd = computeForwardVisual(t = 1f, directionSign = 1)
+        assertEquals(0f, fwdEnd.top.translationXFraction, 1e-5f)
+        assertEquals(-0.3f, fwdEnd.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.5f, fwdEnd.underlayScrimAlpha, 1e-5f)
+
+        val rtlFwdEnd = computeForwardVisual(t = 1f, directionSign = -1)
+        assertEquals(0f, rtlFwdEnd.top.translationXFraction, 1e-5f)
+        assertEquals(0.3f, rtlFwdEnd.bottom.translationXFraction, 1e-5f)
+
+        val popStart = computeTapPopVisual(t = 0f, directionSign = 1)
+        assertEquals(0f, popStart.top.translationXFraction, 0f)
+        assertEquals(-0.3f, popStart.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.5f, popStart.underlayScrimAlpha, 1e-5f)
+        assertTrue(popStart.clipTopCorners)
+
+        val popEnd = computeTapPopVisual(t = 1f, directionSign = 1)
+        assertEquals(1f, popEnd.top.translationXFraction, 1e-5f)
+        assertEquals(0f, popEnd.bottom.translationXFraction, 1e-5f)
         assertEquals(0f, popEnd.underlayScrimAlpha, 0f)
 
-        val fwdStart = computeForwardVisual(t = 0f, directionSign = 1, involvesPlayer = false)
-        assertEquals(0.96f, fwdStart.top.scale, 1e-5f)
-        assertEquals(0f, fwdStart.top.alpha, 0f)
-        assertEquals(20f, fwdStart.top.cornerRadiusDp, 1e-5f)
-
-        val fwdEnd = computeForwardVisual(t = 1f, directionSign = 1, involvesPlayer = false)
-        assertEquals(1f, fwdEnd.top.scale, 0f)
-        assertEquals(1f, fwdEnd.top.alpha, 0f)
-        assertEquals(0f, fwdEnd.top.cornerRadiusDp, 0f)
-        assertEquals(0f, fwdEnd.top.translationXFraction, 0f)
+        val rtlPopEnd = computeTapPopVisual(t = 1f, directionSign = -1)
+        assertEquals(-1f, rtlPopEnd.top.translationXFraction, 1e-5f)
     }
 
     @Test
-    fun playerTransitionsStrictlyPreservePureTranslationInvariant() {
-        val states = listOf(
-            computePredictiveDragVisual(0.6f, fromLeft = true, verticalShiftPx = 20f, involvesPlayer = true),
-            computePredictiveCommitVisual(0.6f, fromLeft = true, startVerticalShiftPx = 20f, t = 0.5f, involvesPlayer = true),
-            computeTapPopVisual(t = 0.5f, directionSign = 1, involvesPlayer = true),
-            computeForwardVisual(t = 0.5f, directionSign = 1, involvesPlayer = true),
-        )
-        states.forEach { state ->
-            listOf(state.top, state.bottom).forEach { layer ->
-                assertEquals(1f, layer.scale, 0f)
-                assertEquals(1f, layer.alpha, 0f)
-                assertEquals(0f, layer.cornerRadiusDp, 0f)
-                assertEquals(0f, layer.shadowElevationDp, 0f)
-                assertEquals(0f, layer.borderAlpha, 0f)
-                assertEquals(0f, layer.translationYPx, 0f)
-            }
-            assertEquals(0f, state.underlayScrimAlpha, 0f)
+    fun pushAndPopEasingsRemainBoundedWithoutOvershoot() {
+        for (step in 0..100) {
+            val t = step / 100f
+            val fwd = computeForwardVisual(t = t, directionSign = 1)
+            assertTrue(fwd.top.translationXFraction in 0f..1f)
+            assertTrue(fwd.bottom.translationXFraction in -0.3f..0f)
+            assertTrue(fwd.underlayScrimAlpha in 0f..0.5f)
+
+            val pop = computeTapPopVisual(t = t, directionSign = 1)
+            assertTrue(pop.top.translationXFraction in 0f..1f)
+            assertTrue(pop.bottom.translationXFraction in -0.3f..0f)
+            assertTrue(pop.underlayScrimAlpha in 0f..0.5f)
         }
     }
 
     @Test
-    fun verticalShiftIsDampedAndClamped() {
-        assertEquals(4f, computeVerticalShiftPx(touchY = 150f, initialTouchY = 100f, maxShiftPx = 14f), 1e-5f)
-        assertEquals(14f, computeVerticalShiftPx(touchY = 500f, initialTouchY = 100f, maxShiftPx = 14f), 1e-5f)
-        assertEquals(-14f, computeVerticalShiftPx(touchY = 0f, initialTouchY = 500f, maxShiftPx = 14f), 1e-5f)
+    fun remainingAndCancelDurationsScaleProportionallyAndClampToAtLeastOneMs() {
+        assertEquals(360, computeRemainingPopDurationMs(0f))
+        assertEquals(180, computeRemainingPopDurationMs(0.5f))
+        assertEquals(1, computeRemainingPopDurationMs(1f))
+
+        assertEquals(1, computeCancelPopDurationMs(0f))
+        assertEquals(180, computeCancelPopDurationMs(0.5f))
+        assertEquals(360, computeCancelPopDurationMs(1f))
     }
 }

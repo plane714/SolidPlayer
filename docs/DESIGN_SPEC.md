@@ -81,8 +81,8 @@
 
 | 令牌 | 参数 | 典型用途 |
 |---|---|---|
-| `defaultSpatial` | `spring(dampingRatio = 0.8f, stiffness = 380f)` | 普通页面 Shared Axis X 切换、面板滑入滑出、卡片展开 |
-| `noOvershootSpatial` | `spring(dampingRatio = 1.0f, stiffness = 380f)` | 播放页全屏贴边推拉转场（临界阻尼无过冲，防止边缘露出底色缝） |
+| `defaultSpatial` | `spring(dampingRatio = 0.8f, stiffness = 380f)` | 面板滑入滑出、卡片与控件展开 |
+| `noOvershootSpatial` | `spring(dampingRatio = 1.0f, stiffness = 380f)` | 无过冲临界阻尼空间弹簧（供 `SolidPlayerMotion` 规范保留） |
 | `fastSpatial` | `spring(dampingRatio = 0.6f, stiffness = 800f)` | 轻快微交互、小型图标/状态弹动 |
 | `slowSpatial` | `spring(dampingRatio = 0.8f, stiffness = 200f)` | 大范围容器过渡 |
 | `defaultEffects` | `spring(dampingRatio = 1.0f, stiffness = 1600f)` | 透明度/颜色过渡（无过冲） |
@@ -100,8 +100,8 @@
 3. **保留 `FolderRow` 性能与手势不变量**：首页文件夹行刻意不改用重量级 `ListItem`，保持轻量节点结构、分隔线 `drawBehind` 与自研 `awaitPressIntent` / `dragUntilUp` 拖拽手势。
 4. **保留 `PlayerScreen` 深色浮层与 `SurfaceView` 转场不变量**：
    - 播放页整体包裹 `MaterialTheme(colorScheme = LocalOverlayColorScheme.current)`，不受应用浅色模式影响；
-   - 涉及播放页的进出转场必须保持无过冲纯位移（`noOvershootSpatial` 贴边推拉），预测性返回保持线性跟手纯位移，**禁止改回淡入淡出或缩放**，否则 `SurfaceView` 会穿透半透明/缩放图层；
-   - 其余普通 Compose 路由（媒体库首页、文件夹详情、设置一级菜单、设置二级子页）由 `AppNav` 两阶段预测性返回宿主 + `NavTransitionMath` 统一驱动：侧滑不放时当前页居中偏非起手侧跟手缩至 `0.89f`、前 18% 进度显现 `32.dp` 大圆角 + `18.dp` 阴影 + `outlineVariant` 细描边并支持轻度纵向浮动，**全程保持 `alpha = 1f` 实体不虚化**，底层页保持 `1f` 全屏并叠 `0.20f` 暗幕；松手提交从当前姿态零跳帧续接缩出淡出，取消则平滑弹回全屏直角；前进与点击返回分别采用轻快卡片浮入与同源小窗收起；
+   - 全应用页面切换统一采用 `AppNav` + `NavTransitionMath` 驱动的视差平推转场（参照 NextPlayer：推进 `320ms` / 返回 `360ms`、底层 `0.3f` 视差与 `0.5f` 黑色遮罩、预测性返回 `0.25f` 视差线性跟手、普通页在 API 31+ 滑动期间裁剪物理屏幕圆角）；
+   - 涉及播放页（`Routes.PLAYER`）的转场全程锁定为无过冲纯横向位移，不应用圆角裁剪、阴影、缩放或透明度（**禁止改回淡入淡出或缩放**），否则 `SurfaceView` 会穿透半透明/缩放/裁剪图层；
    - 缩略图时长角标与画面叠加文字维持深色半透明底 + 白字对比度语义。
 5. **宽屏与多模式自检**：每次 UI 改动后，必须核对浅色模式、深色模式、动态取色开/关，以及竖屏/横屏/宽屏（640dp 限宽）下的排版与触控热区。
 6. **文案必须资源化**：`app` 模块新增界面文字与无障碍描述统一写入 `app/src/main/res/values/strings.xml`，禁止硬编码中文文案。

@@ -1,14 +1,18 @@
 package com.solidplayer.ui.navigation
 
 import android.net.Uri
+import android.os.Build
+import android.view.RoundedCorner
+import android.view.View
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -22,20 +26,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -56,10 +57,8 @@ import com.solidplayer.ui.settings.SettingsDetailScreen
 import com.solidplayer.ui.settings.SettingsScreen
 import com.solidplayer.ui.settings.SettingsSection
 import com.solidplayer.ui.settings.SettingsViewModel
-import com.solidplayer.ui.theme.ExpressiveTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 object Routes {
@@ -85,19 +84,15 @@ object Routes {
     fun folder(path: String): String = "folder/${Uri.encode(path)}"
 }
 
-private val MAX_VERTICAL_DRAG_SHIFT_DP = 14.dp
-
 private sealed interface NavTransitionPhase {
     data object Idle : NavTransitionPhase
 
     class PredictiveDragging(
         val exiting: NavBackStackEntry,
         val underlay: NavBackStackEntry,
-        val involvesPlayer: Boolean,
     ) : NavTransitionPhase {
         var progress by mutableFloatStateOf(0f)
         var fromLeft by mutableStateOf(true)
-        var verticalShiftPx by mutableFloatStateOf(0f)
     }
 
     class PredictiveCancelling(
@@ -105,9 +100,7 @@ private sealed interface NavTransitionPhase {
         val exiting: NavBackStackEntry,
         val underlay: NavBackStackEntry,
         val fromLeft: Boolean,
-        val involvesPlayer: Boolean,
         val progressAnim: Animatable<Float, AnimationVector1D>,
-        val shiftAnim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 
     class PredictiveCommit(
@@ -116,8 +109,6 @@ private sealed interface NavTransitionPhase {
         val underlay: NavBackStackEntry,
         val startProgress: Float,
         val fromLeft: Boolean,
-        val startVerticalShiftPx: Float,
-        val involvesPlayer: Boolean,
         val anim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 
@@ -125,7 +116,6 @@ private sealed interface NavTransitionPhase {
         val id: Long,
         val exiting: NavBackStackEntry,
         val underlay: NavBackStackEntry,
-        val involvesPlayer: Boolean,
         val anim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 
@@ -133,7 +123,6 @@ private sealed interface NavTransitionPhase {
         val id: Long,
         val exiting: NavBackStackEntry,
         val entering: NavBackStackEntry,
-        val involvesPlayer: Boolean,
         val anim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 }
@@ -145,9 +134,6 @@ private class NavTransitionController {
     var activeJob: Job? = null
 }
 
-private fun entryInvolvesPlayer(first: NavBackStackEntry, second: NavBackStackEntry): Boolean =
-    first.destination.route == Routes.PLAYER || second.destination.route == Routes.PLAYER
-
 private fun resolveVisualState(
     phase: NavTransitionPhase,
     directionSign: Int,
@@ -157,35 +143,27 @@ private fun resolveVisualState(
     is NavTransitionPhase.PredictiveDragging -> computePredictiveDragVisual(
         progress = phase.progress,
         fromLeft = phase.fromLeft,
-        verticalShiftPx = phase.verticalShiftPx,
-        involvesPlayer = phase.involvesPlayer,
     )
 
     is NavTransitionPhase.PredictiveCancelling -> computePredictiveDragVisual(
         progress = phase.progressAnim.value,
         fromLeft = phase.fromLeft,
-        verticalShiftPx = phase.shiftAnim.value,
-        involvesPlayer = phase.involvesPlayer,
     )
 
     is NavTransitionPhase.PredictiveCommit -> computePredictiveCommitVisual(
         startProgress = phase.startProgress,
         fromLeft = phase.fromLeft,
-        startVerticalShiftPx = phase.startVerticalShiftPx,
         t = phase.anim.value,
-        involvesPlayer = phase.involvesPlayer,
     )
 
     is NavTransitionPhase.TapPop -> computeTapPopVisual(
         t = phase.anim.value,
         directionSign = directionSign,
-        involvesPlayer = phase.involvesPlayer,
     )
 
     is NavTransitionPhase.Forward -> computeForwardVisual(
         t = phase.anim.value,
         directionSign = directionSign,
-        involvesPlayer = phase.involvesPlayer,
     )
 }
 
@@ -231,36 +209,21 @@ private fun completePhaseEntries(
 }
 
 /**
- * 导航宿主（基于两阶段预测性返回 + 统一 M3E 悬浮卡片转场）。
+ * 导航宿主（参照 NextPlayer 的系统 Activity 视差滑屏 + 底层遮罩 + 物理圆角裁剪转场）。
  *
- * ## 为什么不直接使用 `NavHost` 默认转场
- *
- * `NavHost` 内置的单阶段 `SeekableTransitionState` 将手势 `progress`（0..1）直接映射为
- * 最终退场状态，`fraction = 1.0` 无法同时表达「侧滑不放时的实体悬浮小窗」与「松手后的退场消散」，
- * 且松手或取消会立刻重置状态并切回另一组过渡曲线，造成新旧动画混杂与跳变。
- *
- * 这里保留标准的 [NavHostController]、[ComposeNavigator] 与 [LocalOwnersProvider]
+ * 保留标准的 [NavHostController]、[ComposeNavigator] 与 [LocalOwnersProvider]
  * （完整的 Hilt ViewModel 作用域、`SavedStateHandle`、生命周期同步与 `SaveableStateHolder`
- * 滚动状态恢复全部保留），仅将页面渲染与 [PredictiveBackHandler] 升级为严格的两阶段转场：
+ * 滚动状态恢复全部保留），将页面切换与 [PredictiveBackHandler] 统一为：
  *
- * 1. **普通 Compose 页面（首页 ↔ 文件夹页、首页 ↔ 设置一级页 ↔ 设置二级子页）**：
- *    - **阶段一（侧滑不放）**：当前页跟手缩至 `0.89f`、四边脱离屏幕、前 18% 进度显现 `32.dp`
- *      大圆角 + `18.dp` 阴影 + `outlineVariant` 细描边，支持轻度纵向浮动，**全程保持 `alpha = 1f`
- *      实体不虚化**；底层上一页保持 `1f` 全屏并叠加 `0.20f` 暗色遮罩。
- *    - **阶段二（松手提交 / 取消回弹）**：提交时从当前小窗姿态零跳帧续接退场（微缩至 `0.82f`
- *      + 轻滑 + 平滑淡出，同时褪去暗幕）；取消时由弹簧平滑弹回全屏与直角。
- *    - **前进 / 点击返回**：分别采用轻快卡片浮入与同源小窗收起，全应用视觉语言完全一致。
- *
- * 2. **播放页这条边（任意页 ↔ `Routes.PLAYER`）**：
- *    - 播放页画面走 `SurfaceView`，不参与 Compose 的 `scale` / `alpha` / 圆角裁剪合成。
- *    - 因此涉及播放页的任一转场（拖动、提交、点击返回、前进）均严格锁定为**纯横向位移**，
- *      不启用圆角、阴影、缩放或透明度，守住不穿透不变量。
+ * 1. **前进推入**：新页面 `320ms`（[NavPushEasing]）从右侧整屏滑入，旧页面向左视差退出 `30%` 并线性叠加 `0.5f` 黑色遮罩。
+ * 2. **点击/按键返回**：当前页面 `360ms`（[NavPopEasing]）向右侧滑出，下层页从 `-30%` 视差归位并线性褪去 `0.5f` 黑色遮罩。
+ * 3. **预测性返回**：拖动期间线性跟手滑动（底层 `-25%` 视差 + 线性淡出遮罩），松手无缝续接 [NavPopEasing] 完成退场，取消平滑滑回。
+ * 4. **圆角与 `SurfaceView` 守恒**：普通 Compose 页面在滑动期间按屏幕物理圆角（API 31+）裁剪顶层页边缘；
+ *    播放页（`Routes.PLAYER`）全程锁定为无过冲纯横向位移，不裁剪圆角、不叠加遮罩、不改缩放或透明度，守住 `SurfaceView` 不穿透不变量。
  */
 @Composable
 fun SolidPlayerNavHost(navController: NavHostController = rememberNavController()) {
-    val motion = ExpressiveTheme.motion
     val directionSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
-    val maxVerticalShiftPx = with(LocalDensity.current) { MAX_VERTICAL_DRAG_SHIFT_DP.toPx() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val viewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current) {
@@ -308,10 +271,8 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
     // 必须放在页面内容之前组合：保证首页搜索与播放页全屏/面板的内部 BackHandler 优先级更高
     PredictiveBackHandler(enabled = backStack.size > 1) { progressFlow ->
         var hasEmitted = false
-        var initialTouchY = 0f
         var lastProgress = 0f
         var lastFromLeft = true
-        var lastVerticalShift = 0f
         var dragState: NavTransitionPhase.PredictiveDragging? = null
 
         try {
@@ -321,8 +282,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     if (snapshot.size < 2) return@collect
                     val exiting = snapshot.last()
                     val underlay = snapshot[snapshot.lastIndex - 1]
-                    val involvesPlayer = entryInvolvesPlayer(exiting, underlay)
-                    initialTouchY = event.touchY
                     hasEmitted = true
 
                     controller.activeJob?.cancel()
@@ -333,7 +292,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     dragState = NavTransitionPhase.PredictiveDragging(
                         exiting = exiting,
                         underlay = underlay,
-                        involvesPlayer = involvesPlayer,
                     )
                     controller.phase = dragState!!
                 }
@@ -341,21 +299,10 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                 val activeDrag = dragState ?: return@collect
                 val p = event.progress.coerceIn(0f, 1f)
                 val fromLeft = event.swipeEdge != BackEventCompat.EDGE_RIGHT
-                val vShift = if (activeDrag.involvesPlayer) {
-                    0f
-                } else {
-                    computeVerticalShiftPx(
-                        touchY = event.touchY,
-                        initialTouchY = initialTouchY,
-                        maxShiftPx = maxVerticalShiftPx,
-                    )
-                }
                 activeDrag.progress = p
                 activeDrag.fromLeft = fromLeft
-                activeDrag.verticalShiftPx = vShift
                 lastProgress = p
                 lastFromLeft = fromLeft
-                lastVerticalShift = vShift
             }
 
             if (hasEmitted && dragState != null) {
@@ -367,8 +314,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     underlay = activeDrag.underlay,
                     startProgress = lastProgress,
                     fromLeft = lastFromLeft,
-                    startVerticalShiftPx = lastVerticalShift,
-                    involvesPlayer = activeDrag.involvesPlayer,
                     anim = anim,
                 )
                 controller.settledEntry = activeDrag.underlay
@@ -376,7 +321,13 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                 composeNavigator.popBackStack(activeDrag.exiting, false)
                 controller.activeJob = hostScope.launch {
                     try {
-                        anim.animateTo(1f, motion.noOvershootSpatialSpec())
+                        anim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = computeRemainingPopDurationMs(lastProgress),
+                                easing = LinearEasing,
+                            ),
+                        )
                     } finally {
                         if (controller.phase === commitPhase) {
                             controller.phase = NavTransitionPhase.Idle
@@ -392,23 +343,23 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
             if (hasEmitted && dragState != null) {
                 val activeDrag = dragState!!
                 val progressAnim = Animatable(lastProgress)
-                val shiftAnim = Animatable(lastVerticalShift)
                 val cancelPhase = NavTransitionPhase.PredictiveCancelling(
                     id = controller.nextId++,
                     exiting = activeDrag.exiting,
                     underlay = activeDrag.underlay,
                     fromLeft = lastFromLeft,
-                    involvesPlayer = activeDrag.involvesPlayer,
                     progressAnim = progressAnim,
-                    shiftAnim = shiftAnim,
                 )
                 controller.phase = cancelPhase
                 controller.activeJob = hostScope.launch {
                     try {
-                        coroutineScope {
-                            launch { progressAnim.animateTo(0f, motion.noOvershootSpatialSpec()) }
-                            launch { shiftAnim.animateTo(0f, motion.noOvershootSpatialSpec()) }
-                        }
+                        progressAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(
+                                durationMillis = computeCancelPopDurationMs(lastProgress),
+                                easing = NavPopEasing,
+                            ),
+                        )
                     } finally {
                         if (controller.phase === cancelPhase) {
                             controller.phase = NavTransitionPhase.Idle
@@ -430,14 +381,12 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
             controller.activeJob?.cancel()
             completePhaseEntries(composeNavigator, controller.phase)
             val isPop = backStack.none { it.id == prev.id }
-            val involvesPlayer = entryInvolvesPlayer(prev, topEntry)
             val anim = Animatable(0f)
             val nextPhase = if (isPop) {
                 NavTransitionPhase.TapPop(
                     id = controller.nextId++,
                     exiting = prev,
                     underlay = topEntry,
-                    involvesPlayer = involvesPlayer,
                     anim = anim,
                 )
             } else {
@@ -445,7 +394,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     id = controller.nextId++,
                     exiting = prev,
                     entering = topEntry,
-                    involvesPlayer = involvesPlayer,
                     anim = anim,
                 )
             }
@@ -460,7 +408,13 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
         when (activePhase) {
             is NavTransitionPhase.Forward -> {
                 try {
-                    activePhase.anim.animateTo(1f, motion.noOvershootSpatialSpec())
+                    activePhase.anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = NAV_PUSH_DURATION_MS,
+                            easing = LinearEasing,
+                        ),
+                    )
                 } finally {
                     if (controller.phase === activePhase) {
                         controller.phase = NavTransitionPhase.Idle
@@ -470,7 +424,13 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
             }
             is NavTransitionPhase.TapPop -> {
                 try {
-                    activePhase.anim.animateTo(1f, motion.noOvershootSpatialSpec())
+                    activePhase.anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = NAV_POP_DURATION_MS,
+                            easing = LinearEasing,
+                        ),
+                    )
                 } finally {
                     if (controller.phase === activePhase) {
                         controller.phase = NavTransitionPhase.Idle
@@ -526,9 +486,7 @@ private fun TransitionPageSlot(
     visualStateProvider: () -> TransitionVisualState,
     content: @Composable () -> Unit,
 ) {
-    val fullWindowShape = ExpressiveTheme.shapes.extraLargeIncreased
-    val mediumCardShape = ExpressiveTheme.shapes.largeIncreased
-    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val view = LocalView.current
 
     Box(
         modifier = Modifier
@@ -537,58 +495,30 @@ private fun TransitionPageSlot(
                 val vs = visualStateProvider()
                 val layer = if (isTopLayer) vs.top else vs.bottom
                 translationX = layer.translationXFraction * size.width
-                if (!isPlayerEntry) {
-                    translationY = layer.translationYPx
-                    scaleX = layer.scale
-                    scaleY = layer.scale
-                    transformOrigin = TransformOrigin(layer.pivotX, layer.pivotY)
-                    alpha = layer.alpha
-                    val corner = layer.cornerRadiusDp
-                    val elev = layer.shadowElevationDp
-                    if (corner > 0f || elev > 0f) {
-                        shape = when {
-                            corner >= 32f -> fullWindowShape
-                            corner == 20f -> mediumCardShape
-                            else -> RoundedCornerShape(corner.dp)
-                        }
-                        clip = corner > 0f
-                        shadowElevation = elev.dp.toPx()
-                    } else {
-                        shape = RectangleShape
-                        clip = false
-                        shadowElevation = 0f
-                    }
-                }
             }
-            .drawWithContent {
-                drawContent()
-                if (!isPlayerEntry) {
+            // 保持 drawWithCache 常驻节点，避免滑动收尾瞬间切换图层导致闪烁
+            .drawWithCache {
+                val cornerShape = if (isPlayerEntry) null else resolveDisplayCornerShape(view)
+                val cornerPath = cornerShape?.let { shape ->
+                    val outline = shape.createOutline(
+                        size = size,
+                        layoutDirection = layoutDirection,
+                        density = this,
+                    )
+                    Path().apply { addOutline(outline) }
+                }
+                onDrawWithContent {
                     val vs = visualStateProvider()
-                    if (isTopLayer) {
-                        val borderAlpha = vs.top.borderAlpha
-                        val cornerPx = vs.top.cornerRadiusDp.dp.toPx()
-                        if (borderAlpha > 0.001f && cornerPx > 0f) {
-                            val strokePx = 1.dp.toPx()
-                            val insetPx = strokePx / 2f
-                            drawRoundRect(
-                                color = outlineColor.copy(alpha = borderAlpha),
-                                topLeft = Offset(insetPx, insetPx),
-                                size = Size(
-                                    width = (size.width - strokePx).coerceAtLeast(0f),
-                                    height = (size.height - strokePx).coerceAtLeast(0f),
-                                ),
-                                cornerRadius = CornerRadius(
-                                    x = (cornerPx - insetPx).coerceAtLeast(0f),
-                                    y = (cornerPx - insetPx).coerceAtLeast(0f),
-                                ),
-                                style = Stroke(width = strokePx),
-                            )
-                        }
+                    if (!isPlayerEntry && isTopLayer && vs.clipTopCorners && cornerPath != null) {
+                        clipPath(cornerPath) { this@onDrawWithContent.drawContent() }
                     } else {
-                        val scrimAlpha = vs.underlayScrimAlpha
-                        if (scrimAlpha > 0.001f) {
-                            drawRect(color = Color.Black.copy(alpha = scrimAlpha))
-                        }
+                        drawContent()
+                    }
+                    if (!isPlayerEntry && !isTopLayer && vs.underlayScrimAlpha > 0.001f) {
+                        drawRect(
+                            color = Color.Black,
+                            alpha = vs.underlayScrimAlpha,
+                        )
                     }
                 }
             }
@@ -608,6 +538,23 @@ private fun TransitionPageSlot(
     ) {
         content()
     }
+}
+
+private fun resolveDisplayCornerShape(view: View): Shape? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    val insets = view.rootWindowInsets ?: return null
+    fun radius(position: Int): Float = insets.getRoundedCorner(position)?.radius?.toFloat() ?: 0f
+    val topLeft = radius(RoundedCorner.POSITION_TOP_LEFT)
+    val topRight = radius(RoundedCorner.POSITION_TOP_RIGHT)
+    val bottomRight = radius(RoundedCorner.POSITION_BOTTOM_RIGHT)
+    val bottomLeft = radius(RoundedCorner.POSITION_BOTTOM_LEFT)
+    if (topLeft + topRight + bottomRight + bottomLeft == 0f) return null
+    return AbsoluteRoundedCornerShape(
+        topLeft = topLeft,
+        topRight = topRight,
+        bottomRight = bottomRight,
+        bottomLeft = bottomLeft,
+    )
 }
 
 @Composable

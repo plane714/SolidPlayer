@@ -7,6 +7,17 @@
 
 ---
 
+## 0.5.30（versionCode 41）· 2026-12-13
+
+### 变更
+
+- **参照 NextPlayer 统一页面切换视差滑屏动画**：
+  - 重构 `NavTransitionMath.kt` 与 `AppNav.kt`（保留 `NavHostController`、`ComposeNavigator`、`LocalOwnersProvider` 与动画/拖动零重组架构），前进推入采用 `320ms` `CubicBezierEasing(0.3f, 0.7f, 0.5f, 1f)`（底层页向左视差退出 `30%` 并线性叠加 `0.5f` 黑色遮罩），返回采用 `360ms` `CubicBezierEasing(0.3f, 0.3f, 0.3f, 1f)`（底层页从 `-30%` 归位并褪去遮罩），预测性返回维持线性跟手滑出（底层 `25%` 视差 + 线性淡出遮罩），松手无缝续接退场、取消平滑滑回。
+  - `TransitionPageSlot` 通过常驻 `drawWithCache` 在滑动期间对普通页面上层按设备屏幕物理圆角（API 31+ `rootWindowInsets.getRoundedCorner`）进行 `clipPath` 裁剪，播放页（`Routes.PLAYER`）全程保持无过冲纯横向位移、不裁剪圆角且不叠加遮罩/缩放/透明度，守住 `SurfaceView` 不穿透不变量。
+  - 更新 `PredictiveBackPolicyTest`（6 例）、`ARCHITECTURE.md` 与 `DESIGN_SPEC.md`。
+
+---
+
 ## 0.5.29（versionCode 40）· 2026-12-13
 
 ### 新增与修复
