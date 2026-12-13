@@ -100,7 +100,7 @@
 3. **保留 `FolderRow` 性能与手势不变量**：首页文件夹行刻意不改用重量级 `ListItem`，保持轻量节点结构、分隔线 `drawBehind` 与自研 `awaitPressIntent` / `dragUntilUp` 拖拽手势。
 4. **保留 `PlayerScreen` 深色浮层与 `SurfaceView` 转场不变量**：
    - 播放页整体包裹 `MaterialTheme(colorScheme = LocalOverlayColorScheme.current)`，不受应用浅色模式影响；
-   - 全应用页面切换统一采用 `AppNav` + `NavTransitionMath` 驱动的视差平推转场（参照 NextPlayer：推进 `320ms` / 返回 `360ms`、底层 `0.3f` 视差与 `0.5f` 黑色遮罩、预测性返回 `0.25f` 视差线性跟手、普通页在 API 31+ 滑动期间裁剪物理屏幕圆角）；
+   - 全应用页面切换统一采用 `AppNav` + `NavTransitionMath` 驱动的视差平推转场（参照 NextPlayer：推进 `320ms` / 返回 `360ms`、底层 `0.3f` 视差与 `0.5f` 黑色遮罩、预测性返回拖动阶段按真实指尖位移 1:1 跟手滑行并配 `0.25f` 视差、普通页在 API 31+ 滑动期间裁剪物理屏幕圆角）；
    - 涉及播放页（`Routes.PLAYER`）的转场全程锁定为无过冲纯横向位移，不应用圆角裁剪、阴影、缩放或透明度（**禁止改回淡入淡出或缩放**），否则 `SurfaceView` 会穿透半透明/缩放/裁剪图层；
    - 缩略图时长角标与画面叠加文字维持深色半透明底 + 白字对比度语义。
 5. **宽屏与多模式自检**：每次 UI 改动后，必须核对浅色模式、深色模式、动态取色开/关，以及竖屏/横屏/宽屏（640dp 限宽）下的排版与触控热区。

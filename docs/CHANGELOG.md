@@ -7,6 +7,16 @@
 
 ---
 
+## 0.5.33（versionCode 44）· 2026-12-13
+
+### 优化
+
+- **优化预测性返回手势为 1:1 真实指尖跟手滑行**：
+  - `NavTransitionMath.kt` 新增 `computePredictiveDragProgress`，在 `AppNav.kt` 中通过根容器 `onSizeChanged` 采集屏宽并优先按真实触点横移 `|touchX - initialTouchX| / containerWidthPx` 驱动侧滑预览，消除系统 `BackEvent.progress` 短阈值提前放大导致的页面前冲与急促感（无有效触点位移时温和回落至 `0.4f * progress`）。
+  - 锁存有效位移标志 `hasTouchMoved` 防止拖回起手侧时跳变，并优化取消回弹时长（`160ms–360ms` 随进度平顺过渡）；补充 `PredictiveBackPolicyTest` 用例（共 7 例）并同步更新 `ARCHITECTURE.md` 与 `DESIGN_SPEC.md`。
+
+---
+
 ## 0.5.32（versionCode 43）· 2026-12-13
 
 ### 优化与修复

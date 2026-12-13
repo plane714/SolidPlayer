@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
@@ -60,6 +62,7 @@ import com.solidplayer.ui.settings.SettingsViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 object Routes {
     const val LIBRARY = "library"
@@ -267,10 +270,13 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
     val backStack by composeNavigator.backStack.collectAsState()
     val visibleEntries by navController.visibleEntries.collectAsState()
     val topEntry = backStack.lastOrNull()
+    var containerWidthPx by remember { mutableIntStateOf(0) }
 
     // 必须放在页面内容之前组合：保证首页搜索与播放页全屏/面板的内部 BackHandler 优先级更高
     PredictiveBackHandler(enabled = backStack.size > 1) { progressFlow ->
         var hasEmitted = false
+        var initialTouchX = 0f
+        var hasTouchMoved = false
         var lastProgress = 0f
         var lastFromLeft = true
         var dragState: NavTransitionPhase.PredictiveDragging? = null
@@ -282,6 +288,8 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     if (snapshot.size < 2) return@collect
                     val exiting = snapshot.last()
                     val underlay = snapshot[snapshot.lastIndex - 1]
+                    initialTouchX = event.touchX
+                    lastFromLeft = event.swipeEdge != BackEventCompat.EDGE_RIGHT
                     hasEmitted = true
 
                     controller.activeJob?.cancel()
@@ -292,17 +300,24 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     dragState = NavTransitionPhase.PredictiveDragging(
                         exiting = exiting,
                         underlay = underlay,
-                    )
+                    ).also { it.fromLeft = lastFromLeft }
                     controller.phase = dragState!!
                 }
 
                 val activeDrag = dragState ?: return@collect
-                val p = event.progress.coerceIn(0f, 1f)
-                val fromLeft = event.swipeEdge != BackEventCompat.EDGE_RIGHT
+                if (abs(event.touchX - initialTouchX) > 0.5f) {
+                    hasTouchMoved = true
+                }
+                val p = computePredictiveDragProgress(
+                    touchX = event.touchX,
+                    initialTouchX = initialTouchX,
+                    fromLeft = lastFromLeft,
+                    containerWidthPx = containerWidthPx,
+                    systemProgress = event.progress,
+                    hasTouchMoved = hasTouchMoved,
+                )
                 activeDrag.progress = p
-                activeDrag.fromLeft = fromLeft
                 lastProgress = p
-                lastFromLeft = fromLeft
             }
 
             if (hasEmitted && dragState != null) {
@@ -342,28 +357,35 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
         } catch (e: CancellationException) {
             if (hasEmitted && dragState != null) {
                 val activeDrag = dragState!!
-                val progressAnim = Animatable(lastProgress)
-                val cancelPhase = NavTransitionPhase.PredictiveCancelling(
-                    id = controller.nextId++,
-                    exiting = activeDrag.exiting,
-                    underlay = activeDrag.underlay,
-                    fromLeft = lastFromLeft,
-                    progressAnim = progressAnim,
-                )
-                controller.phase = cancelPhase
-                controller.activeJob = hostScope.launch {
-                    try {
-                        progressAnim.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = computeCancelPopDurationMs(lastProgress),
-                                easing = NavPopEasing,
-                            ),
-                        )
-                    } finally {
-                        if (controller.phase === cancelPhase) {
-                            controller.phase = NavTransitionPhase.Idle
-                            completePhaseEntries(composeNavigator, cancelPhase)
+                if (lastProgress <= 0.001f) {
+                    if (controller.phase === activeDrag) {
+                        controller.phase = NavTransitionPhase.Idle
+                        completePhaseEntries(composeNavigator, activeDrag)
+                    }
+                } else {
+                    val progressAnim = Animatable(lastProgress)
+                    val cancelPhase = NavTransitionPhase.PredictiveCancelling(
+                        id = controller.nextId++,
+                        exiting = activeDrag.exiting,
+                        underlay = activeDrag.underlay,
+                        fromLeft = lastFromLeft,
+                        progressAnim = progressAnim,
+                    )
+                    controller.phase = cancelPhase
+                    controller.activeJob = hostScope.launch {
+                        try {
+                            progressAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = computeCancelPopDurationMs(lastProgress),
+                                    easing = NavPopEasing,
+                                ),
+                            )
+                        } finally {
+                            if (controller.phase === cancelPhase) {
+                                controller.phase = NavTransitionPhase.Idle
+                                completePhaseEntries(composeNavigator, cancelPhase)
+                            }
                         }
                     }
                 }
@@ -451,7 +473,11 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
 
     val renderEntries = resolveRenderEntries(activePhase, topEntry)
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerWidthPx = it.width },
+    ) {
         renderEntries.forEachIndexed { index, entry ->
             val isTopLayer = renderEntries.size == 1 || index == renderEntries.lastIndex
             val isPoppingPhase = activePhase is NavTransitionPhase.PredictiveCommit ||

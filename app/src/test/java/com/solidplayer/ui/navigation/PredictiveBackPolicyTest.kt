@@ -121,8 +121,52 @@ class PredictiveBackPolicyTest {
         assertEquals(180, computeRemainingPopDurationMs(0.5f))
         assertEquals(1, computeRemainingPopDurationMs(1f))
 
-        assertEquals(1, computeCancelPopDurationMs(0f))
-        assertEquals(180, computeCancelPopDurationMs(0.5f))
+        assertEquals(0, computeCancelPopDurationMs(0f))
+        assertEquals(180, computeCancelPopDurationMs(0.1f))
+        assertEquals(260, computeCancelPopDurationMs(0.5f))
         assertEquals(360, computeCancelPopDurationMs(1f))
+    }
+
+    @Test
+    fun dragProgressTracksFingerWidthOneToOneWithSafeFallback() {
+        val left = computePredictiveDragProgress(
+            touchX = 270f,
+            initialTouchX = 20f,
+            fromLeft = true,
+            containerWidthPx = 1000,
+            systemProgress = 0.85f,
+            hasTouchMoved = false,
+        )
+        assertEquals(0.25f, left, 1e-5f)
+
+        val right = computePredictiveDragProgress(
+            touchX = 720f,
+            initialTouchX = 970f,
+            fromLeft = false,
+            containerWidthPx = 1000,
+            systemProgress = 0.85f,
+            hasTouchMoved = false,
+        )
+        assertEquals(0.25f, right, 1e-5f)
+
+        val returnedToOrigin = computePredictiveDragProgress(
+            touchX = 10f,
+            initialTouchX = 20f,
+            fromLeft = true,
+            containerWidthPx = 1000,
+            systemProgress = 0.4f,
+            hasTouchMoved = true,
+        )
+        assertEquals(0f, returnedToOrigin, 0f)
+
+        val syntheticFallback = computePredictiveDragProgress(
+            touchX = 0f,
+            initialTouchX = 0f,
+            fromLeft = true,
+            containerWidthPx = 1000,
+            systemProgress = 0.5f,
+            hasTouchMoved = false,
+        )
+        assertEquals(0.2f, syntheticFallback, 1e-5f)
     }
 }
