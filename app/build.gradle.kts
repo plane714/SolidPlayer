@@ -25,8 +25,8 @@ android {
         applicationId = "com.solidplayer"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 44
-        versionName = "0.5.33"
+        versionCode = 45
+        versionName = "0.5.34"
 
         // 仅打包 arm64-v8a：引入 ass-media（libass）后全 4 架构通用包体积近 20 MB，
         // 锁定主流 64 位 ARM 真机架构即可兼顾兼容与轻量化（输出仍为标准 app-release.apk）。

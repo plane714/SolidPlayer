@@ -77,20 +77,20 @@ internal fun computePredictiveDragProgress(
 
 /**
  * 预测性返回手势拖动阶段（[progress] ∈ [0, 1]）：
- * 上层页线性跟手水平滑出，底层页从 `0.25f` 视差滑回并线性褪去 `0.5f` 黑色遮罩。
+ * 无论从左边缘还是右边缘起手，始终沿进入的反方向水平滑出，底层页从 `0.25f` 视差归位并线性褪去 `0.5f` 黑色遮罩。
  */
 internal fun computePredictiveDragVisual(
     progress: Float,
-    fromLeft: Boolean,
+    directionSign: Int,
 ): TransitionVisualState {
     val p = progress.coerceIn(0f, 1f)
-    val edgeSign = if (fromLeft) 1 else -1
+    val sign = if (directionSign < 0) -1 else 1
     return TransitionVisualState(
         top = PageLayerTransform(
-            translationXFraction = p * edgeSign,
+            translationXFraction = p * sign,
         ),
         bottom = PageLayerTransform(
-            translationXFraction = -NAV_PREDICTIVE_PARALLAX_FRACTION * (1f - p) * edgeSign,
+            translationXFraction = -NAV_PREDICTIVE_PARALLAX_FRACTION * (1f - p) * sign,
         ),
         underlayScrimAlpha = NAV_MAX_SCRIM_ALPHA * (1f - p),
         clipTopCorners = true,
@@ -103,20 +103,20 @@ internal fun computePredictiveDragVisual(
  */
 internal fun computePredictiveCommitVisual(
     startProgress: Float,
-    fromLeft: Boolean,
+    directionSign: Int,
     t: Float,
 ): TransitionVisualState {
     val p = startProgress.coerceIn(0f, 1f)
     val k = t.coerceIn(0f, 1f)
-    val edgeSign = if (fromLeft) 1 else -1
+    val sign = if (directionSign < 0) -1 else 1
     val slideProgress = lerpFloat(p, 1f, NavPopEasing.transform(k))
     val scrimProgress = lerpFloat(p, 1f, k)
     return TransitionVisualState(
         top = PageLayerTransform(
-            translationXFraction = slideProgress * edgeSign,
+            translationXFraction = slideProgress * sign,
         ),
         bottom = PageLayerTransform(
-            translationXFraction = -NAV_PREDICTIVE_PARALLAX_FRACTION * (1f - slideProgress) * edgeSign,
+            translationXFraction = -NAV_PREDICTIVE_PARALLAX_FRACTION * (1f - slideProgress) * sign,
         ),
         underlayScrimAlpha = NAV_MAX_SCRIM_ALPHA * (1f - scrimProgress),
         clipTopCorners = true,

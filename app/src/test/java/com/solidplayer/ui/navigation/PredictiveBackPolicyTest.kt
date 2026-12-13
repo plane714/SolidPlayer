@@ -17,48 +17,51 @@ class PredictiveBackPolicyTest {
     }
 
     @Test
-    fun dragFollowsFingerLinearlyWithQuarterParallaxAndHalfScrim() {
-        val leftStart = computePredictiveDragVisual(progress = 0f, fromLeft = true)
-        assertEquals(0f, leftStart.top.translationXFraction, 0f)
-        assertEquals(-0.25f, leftStart.bottom.translationXFraction, 1e-5f)
-        assertEquals(0.5f, leftStart.underlayScrimAlpha, 1e-5f)
-        assertTrue(leftStart.clipTopCorners)
+    fun dragFollowsOppositeEnterDirectionWithQuarterParallaxAndHalfScrim() {
+        val ltrStart = computePredictiveDragVisual(progress = 0f, directionSign = 1)
+        assertEquals(0f, ltrStart.top.translationXFraction, 0f)
+        assertEquals(-0.25f, ltrStart.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.5f, ltrStart.underlayScrimAlpha, 1e-5f)
+        assertTrue(ltrStart.clipTopCorners)
 
-        val leftMid = computePredictiveDragVisual(progress = 0.4f, fromLeft = true)
-        assertEquals(0.4f, leftMid.top.translationXFraction, 1e-5f)
-        assertEquals(-0.15f, leftMid.bottom.translationXFraction, 1e-5f)
-        assertEquals(0.3f, leftMid.underlayScrimAlpha, 1e-5f)
+        val ltrMid = computePredictiveDragVisual(progress = 0.4f, directionSign = 1)
+        assertEquals(0.4f, ltrMid.top.translationXFraction, 1e-5f)
+        assertEquals(-0.15f, ltrMid.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.3f, ltrMid.underlayScrimAlpha, 1e-5f)
 
-        val leftEnd = computePredictiveDragVisual(progress = 1f, fromLeft = true)
-        assertEquals(1f, leftEnd.top.translationXFraction, 0f)
-        assertEquals(0f, leftEnd.bottom.translationXFraction, 1e-5f)
-        assertEquals(0f, leftEnd.underlayScrimAlpha, 0f)
+        val ltrEnd = computePredictiveDragVisual(progress = 1f, directionSign = 1)
+        assertEquals(1f, ltrEnd.top.translationXFraction, 0f)
+        assertEquals(0f, ltrEnd.bottom.translationXFraction, 1e-5f)
+        assertEquals(0f, ltrEnd.underlayScrimAlpha, 0f)
 
-        val rightMid = computePredictiveDragVisual(progress = 0.4f, fromLeft = false)
-        assertEquals(-0.4f, rightMid.top.translationXFraction, 1e-5f)
-        assertEquals(0.15f, rightMid.bottom.translationXFraction, 1e-5f)
-        assertEquals(0.3f, rightMid.underlayScrimAlpha, 1e-5f)
+        val rtlMid = computePredictiveDragVisual(progress = 0.4f, directionSign = -1)
+        assertEquals(-0.4f, rtlMid.top.translationXFraction, 1e-5f)
+        assertEquals(0.15f, rtlMid.bottom.translationXFraction, 1e-5f)
+        assertEquals(0.3f, rtlMid.underlayScrimAlpha, 1e-5f)
     }
 
     @Test
     fun commitContinuesSeamlesslyFromAnyDragProgressWithoutFrameJump() {
         val startProgresses = listOf(0.2f, 0.5f, 0.85f, 1.0f)
         startProgresses.forEach { start ->
-            listOf(true, false).forEach { fromLeft ->
-                val hold = computePredictiveDragVisual(progress = start, fromLeft = fromLeft)
+            listOf(1, -1).forEach { directionSign ->
+                val hold = computePredictiveDragVisual(
+                    progress = start,
+                    directionSign = directionSign,
+                )
                 val commitStart = computePredictiveCommitVisual(
                     startProgress = start,
-                    fromLeft = fromLeft,
+                    directionSign = directionSign,
                     t = 0f,
                 )
                 assertEquals(hold, commitStart)
 
                 val commitEnd = computePredictiveCommitVisual(
                     startProgress = start,
-                    fromLeft = fromLeft,
+                    directionSign = directionSign,
                     t = 1f,
                 )
-                val expectedSign = if (fromLeft) 1f else -1f
+                val expectedSign = if (directionSign > 0) 1f else -1f
                 assertEquals(expectedSign, commitEnd.top.translationXFraction, 0f)
                 assertEquals(0f, commitEnd.bottom.translationXFraction, 1e-5f)
                 assertEquals(0f, commitEnd.underlayScrimAlpha, 0f)

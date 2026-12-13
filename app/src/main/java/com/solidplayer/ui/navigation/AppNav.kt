@@ -95,14 +95,12 @@ private sealed interface NavTransitionPhase {
         val underlay: NavBackStackEntry,
     ) : NavTransitionPhase {
         var progress by mutableFloatStateOf(0f)
-        var fromLeft by mutableStateOf(true)
     }
 
     class PredictiveCancelling(
         val id: Long,
         val exiting: NavBackStackEntry,
         val underlay: NavBackStackEntry,
-        val fromLeft: Boolean,
         val progressAnim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 
@@ -111,7 +109,6 @@ private sealed interface NavTransitionPhase {
         val exiting: NavBackStackEntry,
         val underlay: NavBackStackEntry,
         val startProgress: Float,
-        val fromLeft: Boolean,
         val anim: Animatable<Float, AnimationVector1D>,
     ) : NavTransitionPhase
 
@@ -145,17 +142,17 @@ private fun resolveVisualState(
 
     is NavTransitionPhase.PredictiveDragging -> computePredictiveDragVisual(
         progress = phase.progress,
-        fromLeft = phase.fromLeft,
+        directionSign = directionSign,
     )
 
     is NavTransitionPhase.PredictiveCancelling -> computePredictiveDragVisual(
         progress = phase.progressAnim.value,
-        fromLeft = phase.fromLeft,
+        directionSign = directionSign,
     )
 
     is NavTransitionPhase.PredictiveCommit -> computePredictiveCommitVisual(
         startProgress = phase.startProgress,
-        fromLeft = phase.fromLeft,
+        directionSign = directionSign,
         t = phase.anim.value,
     )
 
@@ -278,7 +275,7 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
         var initialTouchX = 0f
         var hasTouchMoved = false
         var lastProgress = 0f
-        var lastFromLeft = true
+        var fromLeft = true
         var dragState: NavTransitionPhase.PredictiveDragging? = null
 
         try {
@@ -289,7 +286,7 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     val exiting = snapshot.last()
                     val underlay = snapshot[snapshot.lastIndex - 1]
                     initialTouchX = event.touchX
-                    lastFromLeft = event.swipeEdge != BackEventCompat.EDGE_RIGHT
+                    fromLeft = event.swipeEdge != BackEventCompat.EDGE_RIGHT
                     hasEmitted = true
 
                     controller.activeJob?.cancel()
@@ -300,7 +297,7 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     dragState = NavTransitionPhase.PredictiveDragging(
                         exiting = exiting,
                         underlay = underlay,
-                    ).also { it.fromLeft = lastFromLeft }
+                    )
                     controller.phase = dragState!!
                 }
 
@@ -311,7 +308,7 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                 val p = computePredictiveDragProgress(
                     touchX = event.touchX,
                     initialTouchX = initialTouchX,
-                    fromLeft = lastFromLeft,
+                    fromLeft = fromLeft,
                     containerWidthPx = containerWidthPx,
                     systemProgress = event.progress,
                     hasTouchMoved = hasTouchMoved,
@@ -328,7 +325,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                     exiting = activeDrag.exiting,
                     underlay = activeDrag.underlay,
                     startProgress = lastProgress,
-                    fromLeft = lastFromLeft,
                     anim = anim,
                 )
                 controller.settledEntry = activeDrag.underlay
@@ -368,7 +364,6 @@ fun SolidPlayerNavHost(navController: NavHostController = rememberNavController(
                         id = controller.nextId++,
                         exiting = activeDrag.exiting,
                         underlay = activeDrag.underlay,
-                        fromLeft = lastFromLeft,
                         progressAnim = progressAnim,
                     )
                     controller.phase = cancelPhase

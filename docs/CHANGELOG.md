@@ -7,6 +7,16 @@
 
 ---
 
+## 0.5.34（versionCode 45）· 2026-12-13
+
+### 修复
+
+- **统一侧滑返回方向与进入方向严格相反**：
+  - 将 `computePredictiveDragVisual` 与 `computePredictiveCommitVisual` 的视觉滑出方向由起手边缘（`fromLeft`）解耦为 `directionSign`，使左边缘与右边缘起手的预测性返回均沿进入方向的反方向滑出（LTR 下统一向右滑出），同时 `computePredictiveDragProgress` 仍保持 1:1 向内指尖位移跟踪。
+  - 更新 `PredictiveBackPolicyTest`（7 例）、`ARCHITECTURE.md` 与 `DESIGN_SPEC.md`。
+
+---
+
 ## 0.5.33（versionCode 44）· 2026-12-13
 
 ### 优化
