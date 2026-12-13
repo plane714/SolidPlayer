@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -84,12 +86,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,6 +113,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -158,6 +164,7 @@ import com.solidplayer.ui.common.UiText
 import com.solidplayer.ui.theme.ExpressiveTheme
 import com.solidplayer.ui.theme.LocalOverlayColorScheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.abs
@@ -435,13 +442,24 @@ fun PlayerScreen(
     /** 播放/解码失败时的可读错误；非 null 时保持黑色画面并显示提示。 */
     var playbackError by remember { mutableStateOf<String?>(null) }
 
+    val coroutineScope = rememberCoroutineScope()
+    val frameCaptureHost = remember { VideoFrameCaptureHost() }
+    var latestScreenshot by remember { mutableStateOf<PlayerScreenshotRecord?>(null) }
+    var previewScreenshot by remember { mutableStateOf<PlayerScreenshotRecord?>(null) }
+    var capturingScreenshot by remember { mutableStateOf(false) }
+    var deletingScreenshot by remember { mutableStateOf(false) }
+    var pausedForScreenshotPreview by remember { mutableStateOf(false) }
+    var controlsInteractionNonce by remember { mutableIntStateOf(0) }
+
     /**
      * 窄屏走紧凑控件（见 [COMPACT_WIDTH_DP]）。
      *
      * 用 `LocalConfiguration` 而不是 `BoxWithConstraints`：屏宽本来就是 Configuration 的一部分，
      * 旋转时它自己会变、Compose 也会跟着重组，不需要再引一层 subcomposition 去量。
      */
-    val compact = LocalConfiguration.current.screenWidthDp < COMPACT_WIDTH_DP
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenWidthDp < COMPACT_WIDTH_DP
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     // ── 沉浸式：隐藏系统栏（方向交给用户/传感器）──────────────────
     // 这套逻辑挂在本 Composable 上而不是导航路由上，且不随「下一集」重跑，
@@ -543,6 +561,8 @@ fun PlayerScreen(
     DisposableEffect(lifecycleOwner, solidPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event != Lifecycle.Event.ON_STOP) return@LifecycleEventObserver
+            // 退到后台或离开页面（含跳往系统分享页）后不再由截图预览恢复播放，尊重「回前台不自动出声」。
+            pausedForScreenshotPreview = false
             val player = solidPlayer.player
             // playWhenReady 而不是 isPlaying：正在缓冲、还没出声时也要一并按停，
             // 否则缓冲一完成就会在后台自己响起来
@@ -641,7 +661,7 @@ fun PlayerScreen(
     // ── 无缝刷新率匹配 & HDR 峰值增亮抑制 ──────────────────────
     val danmakuActive = state.danmakuEnabled && state.timeline != null && !state.timeline!!.isEmpty
     val controlsInteractive = controlsVisible || showSettings || seekPreview != null ||
-        brightnessPreview != null || accelerating
+        brightnessPreview != null || accelerating || previewScreenshot != null
     LaunchedEffect(
         activity,
         videoStats.frameRate,
@@ -730,7 +750,7 @@ fun PlayerScreen(
     }
 
     // 进度与缓冲位置按需轮询：仅控制栏可见且正在播放时运行；隐藏/暂停期间零唤醒
-    val controlsShown = controlsVisible && !showSettings
+    val controlsShown = controlsVisible && !showSettings && previewScreenshot == null
     val isScrubbing = scrubbing != null
     LaunchedEffect(solidPlayer, controlsShown, playing, isScrubbing) {
         if (!controlsShown || isScrubbing) return@LaunchedEffect
@@ -738,7 +758,7 @@ fun PlayerScreen(
         positionMs = player.currentPosition
         bufferedMs = player.bufferedPosition
         if (durationMs <= 0L) durationMs = player.safeDuration()
-        if (!shouldPollPlaybackProgress(controlsVisible, showSettings, playing, isScrubbing)) {
+        if (!shouldPollPlaybackProgress(controlsVisible, showSettings || previewScreenshot != null, playing, isScrubbing)) {
             return@LaunchedEffect
         }
         while (true) {
@@ -841,7 +861,169 @@ fun PlayerScreen(
         }
     }
 
-    // ── 返回的优先级链：设置面板 > 横屏全屏 > 交给导航栈 ──────────
+    val showPlayerSnackbar: suspend (String) -> Unit = { msg ->
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(msg)
+    }
+
+    val screenshotSavedMessage = stringResource(R.string.player_screenshot_saved)
+    val screenshotNotReadyMessage = stringResource(R.string.player_screenshot_not_ready)
+    val screenshotFailedMessage = stringResource(R.string.player_screenshot_failed)
+    val screenshotShareFailedMessage = stringResource(R.string.player_screenshot_share_failed)
+    val screenshotDeletedMessage = stringResource(R.string.player_screenshot_deleted)
+    val screenshotDeleteFailedMessage = stringResource(R.string.player_screenshot_delete_failed)
+    val screenshotLoadFailedMessage = stringResource(R.string.player_screenshot_load_failed)
+
+    val closeScreenshotPreview = {
+        previewScreenshot = null
+        deletingScreenshot = false
+        controlsInteractionNonce++
+        if (pausedForScreenshotPreview) {
+            pausedForScreenshotPreview = false
+            solidPlayer.play()
+        }
+    }
+
+    val deleteIntentSenderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val target = previewScreenshot
+        deletingScreenshot = false
+        if (result.resultCode == Activity.RESULT_OK && target != null) {
+            if (latestScreenshot?.contentUri == target.contentUri) {
+                latestScreenshot = null
+            }
+            closeScreenshotPreview()
+            coroutineScope.launch {
+                showPlayerSnackbar(screenshotDeletedMessage)
+            }
+        } else if (result.resultCode != Activity.RESULT_CANCELED) {
+            coroutineScope.launch {
+                showPlayerSnackbar(screenshotDeleteFailedMessage)
+            }
+        }
+    }
+
+    val coverState = computeVideoCoverState(
+        hasMediaUri = state.uri != null,
+        coverSurface = presentationState.coverSurface,
+        hasVideoSize = presentationState.videoSizeDp != null,
+        audioOnly = audioOnly,
+        hasError = playbackError != null,
+    )
+
+    val canCaptureScreenshot = isLandscape &&
+        !coverState.showCover &&
+        !audioOnly &&
+        playbackError == null &&
+        state.uri != null &&
+        presentationState.videoSizeDp != null
+
+    val captureScreenshot = {
+        if (!capturingScreenshot) {
+            if (!canCaptureScreenshot) {
+                coroutineScope.launch {
+                    showPlayerSnackbar(screenshotNotReadyMessage)
+                }
+            } else {
+                capturingScreenshot = true
+                controlsInteractionNonce++
+                coroutineScope.launch {
+                    val result = try {
+                        captureAndSavePlayerScreenshot(
+                            context = context,
+                            host = frameCaptureHost,
+                            videoTitle = state.fileName,
+                        )
+                    } finally {
+                        capturingScreenshot = false
+                    }
+                    when (result) {
+                        is ScreenshotCaptureResult.Saved -> {
+                            latestScreenshot = result.record
+                            controlsInteractionNonce++
+                            showPlayerSnackbar(screenshotSavedMessage)
+                        }
+                        ScreenshotCaptureResult.NotReady -> {
+                            showPlayerSnackbar(screenshotNotReadyMessage)
+                        }
+                        ScreenshotCaptureResult.Failed -> {
+                            showPlayerSnackbar(screenshotFailedMessage)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val openScreenshotPreview = {
+        latestScreenshot?.let { shot ->
+            if (solidPlayer.player.isPlaying) {
+                solidPlayer.pause()
+                viewModel.savePosition(
+                    solidPlayer.player.currentPosition,
+                    solidPlayer.player.safeDuration(),
+                )
+                pausedForScreenshotPreview = true
+            } else {
+                pausedForScreenshotPreview = false
+            }
+            previewScreenshot = shot
+        }
+        Unit
+    }
+
+    val shareCurrentScreenshot = {
+        previewScreenshot?.let { shot ->
+            if (!shareScreenshot(context, shot)) {
+                coroutineScope.launch {
+                    showPlayerSnackbar(screenshotShareFailedMessage)
+                }
+            }
+        }
+        Unit
+    }
+
+    val deleteCurrentScreenshot = {
+        val target = previewScreenshot
+        if (target != null && !deletingScreenshot) {
+            deletingScreenshot = true
+            coroutineScope.launch {
+                when (val result = deleteScreenshot(context, target)) {
+                    ScreenshotDeleteResult.Deleted -> {
+                        if (latestScreenshot?.contentUri == target.contentUri) {
+                            latestScreenshot = null
+                        }
+                        closeScreenshotPreview()
+                        showPlayerSnackbar(screenshotDeletedMessage)
+                    }
+                    is ScreenshotDeleteResult.RequiresConfirmation -> {
+                        deleteIntentSenderLauncher.launch(
+                            IntentSenderRequest.Builder(result.intentSender).build(),
+                        )
+                    }
+                    ScreenshotDeleteResult.Failed -> {
+                        deletingScreenshot = false
+                        showPlayerSnackbar(screenshotDeleteFailedMessage)
+                    }
+                }
+            }
+        }
+    }
+
+    val onPreviewLoadFailed = {
+        val target = previewScreenshot
+        if (target != null && latestScreenshot?.contentUri == target.contentUri) {
+            latestScreenshot = null
+        }
+        closeScreenshotPreview()
+        coroutineScope.launch {
+            showPlayerSnackbar(screenshotLoadFailedMessage)
+        }
+        Unit
+    }
+
+    // ── 返回的优先级链：截图预览 > 设置面板 > 横屏全屏 > 交给导航栈 ──────────
     //
     // 两个 BackHandler 只是「声明各自启用时返回该做什么」；按键与边缘手势的分发
     // 全部由系统的 OnBackPressedDispatcher 完成（Android 13+ 预测性返回下，被启用的
@@ -870,6 +1052,7 @@ fun PlayerScreen(
         orientationMode = OrientationMode.FOLLOW
     }
     BackHandler(enabled = showSettings) { dismissSettings() }
+    BackHandler(enabled = previewScreenshot != null) { closeScreenshotPreview() }
 
     // 播完自动接下一集
     LaunchedEffect(ended) {
@@ -886,9 +1069,13 @@ fun PlayerScreen(
         accelerating,
         speedMenuOpen,
         showSettings,
+        capturingScreenshot,
+        previewScreenshot != null,
+        controlsInteractionNonce,
     ) {
         val keepVisible = !controlsVisible || !playing || scrubbing != null ||
-            accelerating || speedMenuOpen || showSettings
+            accelerating || speedMenuOpen || showSettings ||
+            capturingScreenshot || previewScreenshot != null
         if (keepVisible) return@LaunchedEffect
         delay(CONTROLS_AUTO_HIDE_MS)
         controlsVisible = false
@@ -902,19 +1089,12 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            val coverState = computeVideoCoverState(
-                hasMediaUri = state.uri != null,
-                coverSurface = presentationState.coverSurface,
-                hasVideoSize = presentationState.videoSizeDp != null,
-                audioOnly = audioOnly,
-                hasError = playbackError != null,
-            )
-
             VideoSurface(
                 solidPlayer = solidPlayer,
                 presentationState = presentationState,
                 subtitlePrefs = state.subtitlePrefs,
                 showAssOverlay = assOverlayActive && !coverState.showCover,
+                captureHost = frameCaptureHost,
                 onDanmakuViewReady = { danmakuView ->
                     if (engine == null) engine = DanmakuEngine(danmakuView)
                 },
@@ -969,11 +1149,12 @@ fun PlayerScreen(
             // 会互相消费事件（拖动一旦被别人消费，判定期就会把这一手势当成「事件被吃掉」，
             // 反过来又触发长按加速）。
             val verticalEdgeMarginPx = with(LocalDensity.current) { 48.dp.toPx() }
+            val gesturesDisabled = showSettings || previewScreenshot != null
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(solidPlayer, showSettings, activity) {
-                        if (showSettings) return@pointerInput
+                    .pointerInput(solidPlayer, gesturesDisabled, activity) {
+                        if (gesturesDisabled) return@pointerInput
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
@@ -1123,8 +1304,9 @@ fun PlayerScreen(
             // 弹幕设置面板打开时收起上下控制栏：面板纵向铺满整屏，
             // 留着控制栏会被面板盖掉右半边，看起来像按钮凭空断了一截
             val motion = ExpressiveTheme.motion
+            val showControlsOverlay = controlsVisible && !showSettings && previewScreenshot == null
             AnimatedVisibility(
-                visible = controlsVisible && !showSettings,
+                visible = showControlsOverlay,
                 enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
                 exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -1143,7 +1325,7 @@ fun PlayerScreen(
             }
 
             AnimatedVisibility(
-                visible = controlsVisible && !showSettings,
+                visible = showControlsOverlay,
                 enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
                 exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -1190,6 +1372,30 @@ fun PlayerScreen(
                     onSpeedSelected = viewModel::setSpeed,
                     isFullscreen = orientationMode.isFullscreen,
                     onToggleFullscreen = { orientationMode = orientationMode.toggle() },
+                )
+            }
+
+            // 右侧截图按钮 + 缩略图：仅在横屏播放时随控制层显隐。
+            AnimatedVisibility(
+                visible = shouldShowScreenshotControl(
+                    isLandscape = isLandscape,
+                    controlsVisible = controlsVisible,
+                    showSettings = showSettings,
+                    previewOpen = previewScreenshot != null,
+                ),
+                enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
+                exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(end = 16.dp),
+            ) {
+                PlayerScreenshotControl(
+                    latestScreenshot = latestScreenshot,
+                    canCapture = canCaptureScreenshot,
+                    capturing = capturingScreenshot,
+                    onCapture = captureScreenshot,
+                    onOpenPreview = openScreenshotPreview,
                 )
             }
 
@@ -1270,14 +1476,7 @@ fun PlayerScreen(
                 }
             }
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 104.dp),
-            )
-
-            // 播放设置面板放在本 Box 的**最后一个子项**（也就是最上层）：
+            // 播放设置面板放在所有常驻控制层之上：
             // 它要盖住画面、盖住控制栏，并且面板外侧的点击层要能挡住下层所有手势
             PlaySettingsPanel(
                 visible = showSettings,
@@ -1315,6 +1514,30 @@ fun PlayerScreen(
                 onResetOffset = viewModel::resetOffset,
                 onReset = viewModel::resetStyles,
                 onDismiss = dismissSettings,
+            )
+
+            AnimatedVisibility(
+                visible = previewScreenshot != null,
+                enter = fadeIn(animationSpec = motion.defaultEffectsSpec()),
+                exit = fadeOut(animationSpec = motion.defaultEffectsSpec()),
+            ) {
+                previewScreenshot?.let { shot ->
+                    ScreenshotPreviewOverlay(
+                        record = shot,
+                        deleting = deletingScreenshot,
+                        onDismiss = closeScreenshotPreview,
+                        onShare = shareCurrentScreenshot,
+                        onConfirmDelete = deleteCurrentScreenshot,
+                        onLoadFailed = onPreviewLoadFailed,
+                    )
+                }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 104.dp),
             )
         }
     }
@@ -2708,16 +2931,30 @@ private fun VideoSurface(
     presentationState: PresentationState,
     subtitlePrefs: SubtitlePreferences,
     showAssOverlay: Boolean,
+    captureHost: VideoFrameCaptureHost,
     onDanmakuViewReady: (DanmakuView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val player = solidPlayer.player
+    val hostView = LocalView.current
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var containerRootPos by remember { mutableStateOf(Offset.Zero) }
     var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
     var surfaceRootPos by remember { mutableStateOf(Offset.Zero) }
     var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
     var danmakuView by remember { mutableStateOf<DanmakuView?>(null) }
+
+    SideEffect {
+        captureHost.rootHostView = hostView
+    }
+    DisposableEffect(captureHost) {
+        onDispose {
+            captureHost.rootHostView = null
+            captureHost.subtitleView = null
+            captureHost.assOverlayView = null
+            captureHost.danmakuView = null
+        }
+    }
 
     // 偏好变化（例如设置面板拖动字号滑杆）即时套用到独立字幕层。
     LaunchedEffect(subtitleView, subtitlePrefs) {
@@ -2741,15 +2978,22 @@ private fun VideoSurface(
         }
     }
 
-    // 视频画框或容器几何变化（起播拿到宽高、旋屏、换集）时重新同步弹幕可用矩形。
+    // 视频画框或容器几何变化（起播拿到宽高、旋屏、换集）时重新同步弹幕可用矩形与截图坐标。
     LaunchedEffect(danmakuView, containerSize, containerRootPos, surfaceSize, surfaceRootPos) {
+        val surfaceOffsetX = (surfaceRootPos.x - containerRootPos.x).roundToInt()
+        val surfaceOffsetY = (surfaceRootPos.y - containerRootPos.y).roundToInt()
+        captureHost.surfaceWidth = surfaceSize.width
+        captureHost.surfaceHeight = surfaceSize.height
+        captureHost.surfaceOffsetX = surfaceOffsetX
+        captureHost.surfaceOffsetY = surfaceOffsetY
+
         val view = danmakuView ?: return@LaunchedEffect
         if (surfaceSize.width <= 0 || surfaceSize.height <= 0) return@LaunchedEffect
         val bounds = computeDanmakuBounds(
             containerWidth = containerSize.width,
             containerHeight = containerSize.height,
-            surfaceLeft = (surfaceRootPos.x - containerRootPos.x).roundToInt(),
-            surfaceTop = (surfaceRootPos.y - containerRootPos.y).roundToInt(),
+            surfaceLeft = surfaceOffsetX,
+            surfaceTop = surfaceOffsetY,
             surfaceWidth = surfaceSize.width,
             surfaceHeight = surfaceSize.height,
         )
@@ -2791,6 +3035,7 @@ private fun VideoSurface(
                         isFocusable = false
                         applySubtitleStyle(subtitlePrefs)
                         subtitleView = this
+                        captureHost.subtitleView = this
                     }
                 },
                 update = { view ->
@@ -2808,6 +3053,7 @@ private fun VideoSurface(
                 factory = { ctx ->
                     solidPlayer.createAssSubtitleView(ctx).apply {
                         visibility = if (showAssOverlay) View.VISIBLE else View.INVISIBLE
+                        captureHost.assOverlayView = this
                     }
                 },
                 update = { view ->
@@ -2822,6 +3068,7 @@ private fun VideoSurface(
             factory = { ctx ->
                 DanmakuView(ctx).also { view ->
                     danmakuView = view
+                    captureHost.danmakuView = view
                     onDanmakuViewReady(view)
                 }
             },

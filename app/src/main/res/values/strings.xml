@@ -183,8 +183,24 @@
     <string name="player_cd_exit_fullscreen">退出全屏</string>
     <string name="player_cd_next_episode">下一集</string>
     <string name="player_cd_next_episode_title">下一集：%1$s</string>
+    <string name="player_cd_screenshot">截图</string>
+    <string name="player_cd_screenshot_thumbnail">查看刚保存的截图</string>
     <!-- 加载中：画面上的转圈指示 -->
     <string name="player_cd_loading">正在加载视频</string>
+
+    <!-- 播放页 / 截图与预览 -->
+    <string name="player_screenshot_saved">已保存截图到 Pictures/SolidPlayer</string>
+    <string name="player_screenshot_failed">截图失败，请重试</string>
+    <string name="player_screenshot_not_ready">画面尚未就绪，暂无法截图</string>
+    <string name="player_screenshot_share">分享</string>
+    <string name="player_screenshot_share_chooser">分享截图</string>
+    <string name="player_screenshot_share_failed">未找到可分享的应用</string>
+    <string name="player_screenshot_delete">删除</string>
+    <string name="player_screenshot_delete_title">删除截图？</string>
+    <string name="player_screenshot_delete_message">将从 Pictures/SolidPlayer 中永久删除这张截图，无法恢复。</string>
+    <string name="player_screenshot_deleted">已删除截图</string>
+    <string name="player_screenshot_delete_failed">删除截图失败</string>
+    <string name="player_screenshot_load_failed">无法加载截图</string>
 
     <!-- 播放页 / 字幕轨道菜单 -->
     <string name="player_subtitle_menu_empty">本视频没有可用字幕</string>

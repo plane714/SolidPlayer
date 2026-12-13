@@ -7,6 +7,18 @@
 
 ---
 
+## 0.5.31（versionCode 42）· 2026-12-13
+
+### 新增
+
+- **横屏播放界面截图（含弹幕与字幕）**：
+  - 新增 `PlayerScreenshot.kt` 与 `PlayerScreenshotOverlay.kt`，在横屏播放界面右侧提供圆形截图按钮（仅横屏且控制层可见时显示，自动避让挖孔区）。
+  - 点击截图后通过 `PixelCopy` 抓取 `PlayerSurface` 底层 `SurfaceView` 当前视频帧（不含播放控制层），并按视频画框坐标依次叠加绘制可见的 `SubtitleView`、原生特效 `AssSubtitleOverlayView` 与 `DanmakuView` 弹幕，保存为 PNG 至手机 `Pictures/SolidPlayer`（API 29+ 走 `MediaStore`，API 24–28 写入公共目录并经 `MediaScannerConnection` 入库及 `FileProvider` 备援）。
+  - 保存成功后在截图按钮左侧弹出圆角缩略图并重置控制栏自动隐藏计时；点击缩略图可暂停播放并全屏查看大图，支持调用系统分享（`ACTION_SEND`）或经二次确认后永久删除图片（兼容 Android 10+ 系统删除确认授权）。
+  - 补充 `PlayerScreenshotTest`（6 例单元测试），并同步更新 `ARCHITECTURE.md` 与 `README.md`。
+
+---
+
 ## 0.5.30（versionCode 41）· 2026-12-13
 
 ### 变更
